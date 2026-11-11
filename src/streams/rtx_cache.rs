@@ -10,6 +10,15 @@ use super::rtx_cache_buf::EvictingBuffer;
 const RTX_CACHE_SIZE_QUANTIZER: usize = 25;
 const RTX_CACHE_QUANTIZE_SLOTS: usize = DATAGRAM_MAX_PACKET_SIZE / RTX_CACHE_SIZE_QUANTIZER;
 
+/// How often a cached packet has been resent in answer to NACKs, and when.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NackState {
+    /// Resends answered for this packet so far.
+    pub resends: u8,
+    /// When the packet was last resent (or first sent), for the minimum resend interval.
+    pub last_at: Instant,
+}
+
 #[derive(Debug)]
 pub(crate) struct RtxCache {
     // Data, new additions here probably need to be cleared in [`clear`].
@@ -25,6 +34,8 @@ pub(crate) struct RtxCache {
 pub(crate) struct CachedPacket {
     pub packet: RtpPacket,
     pub last_resend: Option<Instant>,
+    /// The NACK policy's bookkeeping for this packet (see [`NackState`]).
+    pub nack: NackState,
 }
 
 impl RtxCache {
@@ -40,7 +51,7 @@ impl RtxCache {
         let seq_no = packet.seq_no;
         let quantized_size = packet.payload.len() / RTX_CACHE_SIZE_QUANTIZER;
         self.packet_by_seq_no
-            .push(*seq_no, now, CachedPacket::new(packet));
+            .push(*seq_no, now, CachedPacket::new(packet, now));
         self.seq_no_by_quantized_size[quantized_size] = seq_no;
         self.remove_old_packets(now);
     }
@@ -81,10 +92,14 @@ impl RtxCache {
 }
 
 impl CachedPacket {
-    fn new(packet: RtpPacket) -> Self {
+    fn new(packet: RtpPacket, now: Instant) -> Self {
         Self {
             packet,
             last_resend: None,
+            nack: NackState {
+                resends: 0,
+                last_at: now,
+            },
         }
     }
 }
