@@ -2444,6 +2444,45 @@ mod test {
     }
 
     #[test]
+    fn test_twcc_send_register_report_far_ahead_of_sent_seqs() {
+        // Sent seqs 0..4; a report whose base_seq is more than half the 16 bit space ahead
+        // extends to just below u64::MAX. It matches nothing that was sent.
+        let mut reg = TwccSendRegister::new(25);
+        let now = Instant::now();
+        for i in 0..4 {
+            reg.register_seq(TwccPacketId::new(i), now, 0);
+        }
+        let twcc = Twcc {
+            sender_ssrc: Ssrc::new(),
+            ssrc: Ssrc::new(),
+            base_seq: 65_534,
+            status_count: 3,
+            reference_time: 0,
+            feedback_count: 0,
+            chunks: [PacketChunk::Run(PacketStatus::NotReceived, 3)].into(),
+            delta: VecDeque::new(),
+        };
+        assert!(reg.apply_report(twcc, now).is_none());
+
+        // The iterator stops at the end of the sequence space.
+        let twcc = Twcc {
+            sender_ssrc: Ssrc::new(),
+            ssrc: Ssrc::new(),
+            base_seq: 65_534,
+            status_count: 3,
+            reference_time: 0,
+            feedback_count: 0,
+            chunks: [PacketChunk::Run(PacketStatus::NotReceived, 3)].into(),
+            delta: VecDeque::new(),
+        };
+        let seqs: Vec<u64> = twcc
+            .into_iter(now, 3.into())
+            .map(|(seq, _, _)| *seq)
+            .collect();
+        assert_eq!(seqs, vec![u64::MAX - 1]);
+    }
+
+    #[test]
     fn test_twcc_send_register_deltas_after_a_large_delta_run() {
         let buf = [
             0, 0, 0, 1, // sender ssrc
