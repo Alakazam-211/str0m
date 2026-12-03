@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Add `Bwe::sent_bitrate`: the sent rate of TWCC-sequenced packets over the last 500 ms, read only
   * Add `Bwe::acked_bitrate`: the acknowledged (TWCC) rate over the last 500 ms, read only
   * Apply upstream DTLS inactive-state handling (upstream 976d38f6)
   * Update to dimpl 0.9.0 and raise MSRV to Rust 1.89 (upstream 8df68dba, 00d8df5b, 3a27371f)

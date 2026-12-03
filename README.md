@@ -44,6 +44,9 @@ str0m's licence and credits are unchanged. Each line names the fork commit.
 - `58bc7afa` `Bwe::acked_bitrate`: a read-only accessor for the rate the remote acknowledged this side's
   packets at (TWCC) over the last 500 ms of its receive times. Observation only; the estimator
   does not read it.
+- `Bwe::sent_bitrate`: a read-only accessor for the rate this side sent packets with a
+  transport-wide sequence number at over the last 500 ms, with the sizes TWCC records, so it
+  compares with `Bwe::acked_bitrate`. Observation only; the estimator does not read it.
 
 It also carries one upstream contributor's commit ahead of its release: `7a925e9c`, NACK
 retransmission without RTX via in-band resend on the main SSRC, by Jury Jaraševič

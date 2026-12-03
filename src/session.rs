@@ -1206,6 +1206,9 @@ impl Session {
             };
             self.twcc_tx_register
                 .register_seq(packet_id, now, payload_size);
+            if let Some(bwe) = self.bwe.as_mut() {
+                bwe.on_twcc_sent(payload_size.into(), now);
+            }
         }
 
         // Update BWE subsystem
@@ -1324,6 +1327,12 @@ impl Session {
 
     pub fn acked_recent_bitrate(&self) -> Option<Bitrate> {
         self.bwe.as_ref().and_then(|bwe| bwe.acked_recent_bitrate())
+    }
+
+    pub fn sent_recent_bitrate(&self, now: Instant) -> Option<Bitrate> {
+        self.bwe
+            .as_ref()
+            .and_then(|bwe| bwe.sent_recent_bitrate(now))
     }
 
     pub fn set_bwe_desired_bitrate(&mut self, desired_bitrate: Bitrate) {
