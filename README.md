@@ -50,6 +50,11 @@ str0m's licence and credits are unchanged. Each line names the fork commit.
 - `2bb3d1a0` `StreamTx::resend_refusals`: read-only counters of the NACKed packets a send stream did not
   resend, by reason (not cached, max resends, hold-off, queue full, RTX ratio cap, gone at send).
   Observation only.
+- `344d90e1` `StreamTx::resend_refusal_log`: the same refusals per packet (the last 8192, each
+  with its reason; a packet not cached is told apart as sent not NACK-able, sent before the RTX
+  cache was replaced, or evicted). Observation only.
+- `f6cebb35` `time_origin()`: read-only access to the instant str0m's clock conversions count
+  from, so a simulation can start its clock at a fixed distance from it.
 
 It also carries one upstream contributor's commit ahead of its release: `7a925e9c`, NACK
 retransmission without RTX via in-band resend on the main SSRC, by Jury Jaraševič
