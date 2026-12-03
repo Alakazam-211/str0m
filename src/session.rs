@@ -1428,6 +1428,10 @@ impl Session {
         snapshot.ingress_loss_fraction = self.twcc_rx_register.loss();
     }
 
+    pub fn acked_recent_bitrate(&self) -> Option<Bitrate> {
+        self.bwe.as_ref().and_then(|bwe| bwe.acked_recent_bitrate())
+    }
+
     pub fn set_bwe_bitrate(&mut self, minimum: Bitrate, desired: Bitrate) {
         if let Some(bwe) = self.bwe.as_mut() {
             bwe.set_bitrate(minimum, desired);

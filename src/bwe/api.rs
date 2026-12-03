@@ -104,4 +104,14 @@ impl<'a> Bwe<'a> {
         // Resetting the estimator moves no output, only timers.
         m.no_events();
     }
+
+    /// The rate the remote acknowledged this side's packets at (TWCC), over the last 500 ms of
+    /// the remote's receive times: the bytes of the packets the remote reported received in
+    /// that window, over the window. Packets reported lost are not counted. `None` without BWE
+    /// or until 500 ms of acknowledged packets have been seen.
+    ///
+    /// Read only: it does not change the estimate or anything else.
+    pub fn acked_bitrate(&self) -> Option<Bitrate> {
+        self.0.session.acked_recent_bitrate()
+    }
 }
