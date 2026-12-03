@@ -139,6 +139,13 @@ pub struct StreamTx {
 
     /// NACKed packets not resent, by reason (observation only).
     resend_refusals: ResendRefusals,
+    /// The last `REFUSAL_LOG_LEN` refusals, per packet (observation only).
+    resend_refusal_log: VecDeque<(SeqNo, ResendRefusal)>,
+    /// Sequence numbers of the last `REFUSAL_LOG_LEN` packets sent not NACK-able (observation
+    /// only; tells a refusal for a packet never cached from one evicted or flushed).
+    sent_not_nackable: VecDeque<SeqNo>,
+    /// The newest cached sequence number when the RTX cache was last replaced (observation only).
+    cache_replaced_after: Option<SeqNo>,
 
     /// Requested padding, that has not been turned into packets yet.
     padding: usize,
@@ -207,6 +214,33 @@ pub struct ResendRefusals {
     pub ratio_cap: u64,
     /// A queued resend whose packet had left the RTX cache by the time it was to be sent.
     pub gone_at_send: u64,
+}
+
+/// How many per-packet refusals [`StreamTx::resend_refusal_log`] keeps.
+const REFUSAL_LOG_LEN: usize = 8192;
+
+/// Why one NACKed packet was not resent ([`StreamTx::resend_refusal_log`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResendRefusal {
+    /// Not in the RTX cache: it was sent not NACK-able (the application's write, or no way to
+    /// resend it).
+    NotNackable,
+    /// Not in the RTX cache: it was sent before the cache was last replaced
+    /// ([`StreamTx::set_rtx_cache`]).
+    Replaced,
+    /// Not in the RTX cache for another reason: evicted by the cache's size or age, or never
+    /// sent.
+    Evicted,
+    /// Resent [`NackPolicy::max_resends`] times already.
+    MaxResends,
+    /// Within the hold-off of its last send.
+    Held,
+    /// The resend queue was full.
+    QueueFull,
+    /// Queued, then cleared by the RTX ratio cap.
+    RatioCap,
+    /// Queued, then gone from the cache when it was to be sent.
+    GoneAtSend,
 }
 
 /// Per-packet limits on answering incoming NACKs, set with [`StreamTx::set_nack_policy`].
@@ -492,6 +526,9 @@ impl StreamTx {
             unpaced: None,
             resends: Resends::default(),
             resend_refusals: ResendRefusals::default(),
+            resend_refusal_log: VecDeque::new(),
+            sent_not_nackable: VecDeque::new(),
+            cache_replaced_after: None,
             padding: 0,
             blank_packet: RtpPacket::blank(),
             rtx_cache: RtxCache::new(2000, DEFAULT_RTX_CACHE_DURATION),
@@ -578,6 +615,7 @@ impl StreamTx {
         rtx_ratio_cap: Option<f32>,
     ) {
         // Dump old cache to avoid having to deal with resizing logic inside the cache impl.
+        self.cache_replaced_after = self.rtx_cache.last_cached_seq_no();
         self.rtx_cache = RtxCache::new(max_packets, max_age);
         if rtx_ratio_cap.is_some() {
             self.stats
@@ -956,7 +994,12 @@ impl StreamTx {
                 .send_queue
                 .pop(now)
                 .expect("head of send_queue to be there");
-            if pkt.nackable {
+            if !pkt.nackable {
+                if self.sent_not_nackable.len() >= REFUSAL_LOG_LEN {
+                    self.sent_not_nackable.pop_front();
+                }
+                self.sent_not_nackable.push_back(seq_no);
+            } else {
                 // A packet that may be resent in-band (no RTX PT, or no RTX SSRC) keeps the
                 // exact bytes it was sent with: an in-band resend repeats them verbatim.
                 let wire = (in_band_only || ssrc_rtx.is_none()).then(|| SentWire {
@@ -1047,6 +1090,10 @@ impl StreamTx {
             // If we hit the cap, stop doing resends by clearing those we have queued.
             if ratio > ratio_cap {
                 self.resend_refusals.ratio_cap += self.resends.len() as u64;
+                let cleared: Vec<SeqNo> = self.resends.iter().map(|r| r.seq_no).collect();
+                for seq_no in cleared {
+                    self.log_refusal(seq_no, ResendRefusal::RatioCap);
+                }
                 self.resends.clear();
                 return None;
             }
@@ -1061,6 +1108,7 @@ impl StreamTx {
             // case we will not do a resend.
             let Some(pkt) = pkt else {
                 self.resend_refusals.gone_at_send += 1;
+                self.log_refusal(resend.seq_no, ResendRefusal::GoneAtSend);
                 continue;
             };
 
@@ -1263,6 +1311,31 @@ impl StreamTx {
         self.resend_refusals
     }
 
+    /// The last 8192 NACKed packets this stream did not resend, oldest first,
+    /// each with its reason.
+    ///
+    /// Read only: logging them changes nothing.
+    pub fn resend_refusal_log(&self) -> impl Iterator<Item = (SeqNo, ResendRefusal)> + '_ {
+        self.resend_refusal_log.iter().copied()
+    }
+
+    fn log_refusal(&mut self, seq_no: SeqNo, why: ResendRefusal) {
+        if self.resend_refusal_log.len() >= REFUSAL_LOG_LEN {
+            self.resend_refusal_log.pop_front();
+        }
+        self.resend_refusal_log.push_back((seq_no, why));
+    }
+
+    fn not_cached_reason(&self, seq_no: SeqNo) -> ResendRefusal {
+        if self.sent_not_nackable.contains(&seq_no) {
+            ResendRefusal::NotNackable
+        } else if self.cache_replaced_after.is_some_and(|r| seq_no <= r) {
+            ResendRefusal::Replaced
+        } else {
+            ResendRefusal::Evicted
+        }
+    }
+
     pub(crate) fn handle_nack(
         &mut self,
         entries: impl Iterator<Item = NackEntry>,
@@ -1289,8 +1362,11 @@ impl StreamTx {
             let Some(cached) = self.rtx_cache.get_cached_packet_by_seq_no(seq_no) else {
                 // Packet was not available in RTX cache, it has probably expired.
                 self.resend_refusals.not_cached += 1;
+                let why = self.not_cached_reason(seq_no);
+                self.log_refusal(seq_no, why);
                 continue;
             };
+            let payload_size = cached.packet.payload.len();
             let state = &mut cached.nack;
 
             // Without a policy, a resend in-band (no RTX) still gets the default limits.
@@ -1304,27 +1380,36 @@ impl StreamTx {
             let resent_within_rtt = |at| now.saturating_duration_since(at) < window;
             let queued = self.resends.contains(seq_no);
             let recent = cached.last_resend.is_some_and(resent_within_rtt);
+            let mut refused = None;
             if policy.is_none() && (queued || recent) {
-                self.resend_refusals.held += 1;
-                continue;
+                refused = Some(ResendRefusal::Held);
             }
 
             if let Some(p) = policy {
                 let hold = hold_of(&p);
                 if state.resends >= p.max_resends {
-                    self.resend_refusals.max_resends += 1;
-                    continue;
+                    refused = Some(ResendRefusal::MaxResends);
+                } else if (state.resends > 0 || p.hold_after_send)
+                    && now.saturating_duration_since(state.last_at) <= hold
+                {
+                    refused = Some(ResendRefusal::Held);
+                } else if self.resends.len() >= p.max_queued_resends {
+                    refused = Some(ResendRefusal::QueueFull);
                 }
-                let check_interval = state.resends > 0 || p.hold_after_send;
-                if check_interval && now.saturating_duration_since(state.last_at) <= hold {
-                    self.resend_refusals.held += 1;
-                    continue;
+            }
+            if let Some(why) = refused {
+                match why {
+                    ResendRefusal::MaxResends => self.resend_refusals.max_resends += 1,
+                    ResendRefusal::Held => self.resend_refusals.held += 1,
+                    _ => {
+                        self.stats.increase_resends_dropped();
+                        self.resend_refusals.queue_full += 1;
+                    }
                 }
-                if self.resends.len() >= p.max_queued_resends {
-                    self.stats.increase_resends_dropped();
-                    self.resend_refusals.queue_full += 1;
-                    continue;
-                }
+                self.log_refusal(seq_no, why);
+                continue;
+            }
+            if policy.is_some() {
                 state.resends += 1;
                 state.last_at = now;
                 if state.resends > 1 {
@@ -1335,7 +1420,7 @@ impl StreamTx {
             let resend = Resend {
                 seq_no,
                 queued_at: now,
-                payload_size: cached.packet.payload.len(),
+                payload_size,
             };
             self.resends.push_back(resend);
         }
@@ -1940,6 +2025,42 @@ mod test {
                 held: 4,
                 ..ResendRefusals::default()
             }
+        );
+        // And logged per packet, oldest first; 400 was never sent.
+        let log: Vec<(u64, ResendRefusal)> = stream
+            .resend_refusal_log()
+            .map(|(sn, why)| (*sn, why))
+            .collect();
+        use ResendRefusal::*;
+        assert_eq!(
+            log,
+            vec![
+                (3, Held),
+                (4, Held),
+                (3, Held),
+                (4, Held),
+                (3, MaxResends),
+                (4, MaxResends),
+                (400, Evicted),
+            ]
+        );
+        // A cache replacement tells later NACKs for earlier packets apart.
+        stream.set_rtx_cache(1024, Duration::from_secs(3), None);
+        let pkt = RtpPacket {
+            header: RtpHeader::default(),
+            seq_no: 11.into(),
+            time: MediaTime::from_90khz(33_000),
+            payload: vec![11; 100].into(),
+            vp8_patch: None,
+            timestamp: ms(1050),
+            last_sender_info: None,
+            nackable: true,
+        };
+        stream.rtx_cache.cache_sent_packet(pkt, ms(1050), false);
+        assert_eq!(nack(&mut stream, &[5], ms(1100)), 0);
+        assert_eq!(
+            stream.resend_refusal_log().last(),
+            Some((5.into(), Replaced))
         );
     }
 
