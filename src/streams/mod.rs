@@ -20,7 +20,8 @@ use crate::util::{HashMap, already_happened};
 
 pub use self::receive::StreamRx;
 pub use self::send::{
-    NackPolicy, ResendRefusal, ResendRefusals, RtpWrite, StreamTx, StreamTxQueueInfo,
+    NackPolicy, PriorityOverCap, ResendRefusal, ResendRefusals, RtpWrite, StreamTx,
+    StreamTxQueueInfo,
 };
 
 mod receive;

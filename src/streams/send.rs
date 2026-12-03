@@ -146,6 +146,13 @@ pub struct StreamTx {
     sent_not_nackable: VecDeque<SeqNo>,
     /// The newest cached sequence number when the RTX cache was last replaced (observation only).
     cache_replaced_after: Option<SeqNo>,
+    /// Sequence numbers of the last `PRIORITY_SEQS_LEN` packets written with
+    /// [`RtpWrite::resend_priority`].
+    priority_seqs: VecDeque<SeqNo>,
+    /// Priority resends sent while the RTX ratio was over the cap (observation only).
+    priority_over_cap: PriorityOverCap,
+    /// The last `REFUSAL_LOG_LEN` of them, with the ratio when each was sent (observation only).
+    priority_over_cap_log: VecDeque<(SeqNo, f32)>,
 
     /// Requested padding, that has not been turned into packets yet.
     padding: usize,
@@ -218,6 +225,19 @@ pub struct ResendRefusals {
 
 /// How many per-packet refusals [`StreamTx::resend_refusal_log`] keeps.
 const REFUSAL_LOG_LEN: usize = 8192;
+
+/// How many packets written with [`RtpWrite::resend_priority`] a stream remembers.
+const PRIORITY_SEQS_LEN: usize = 1024;
+
+/// Resends of [`RtpWrite::resend_priority`] packets sent while the RTX ratio was over the cap
+/// ([`StreamTx::priority_over_cap`]). Counted only; nothing reads them.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PriorityOverCap {
+    /// How many were sent.
+    pub sent: u64,
+    /// The highest RTX ratio any of them was sent at.
+    pub max_ratio: f32,
+}
 
 /// Why one NACKed packet was not resent ([`StreamTx::resend_refusal_log`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,6 +364,7 @@ pub struct RtpWrite {
     marker: bool,
     ext_vals: ExtensionValues,
     nackable: bool,
+    resend_priority: bool,
     payload: Arc<[u8]>,
     csrc_count: usize,
     csrc: [u32; 15],
@@ -449,6 +470,7 @@ impl RtpWrite {
             marker: false,
             ext_vals: ExtensionValues::default(),
             nackable: false,
+            resend_priority: false,
             payload: payload.into(),
             csrc_count: 0,
             csrc: [0; 15],
@@ -471,6 +493,15 @@ impl RtpWrite {
     /// Set whether this RTP packet should respond to incoming NACKs.
     pub fn nackable(mut self, nackable: bool) -> Self {
         self.nackable = nackable;
+        self
+    }
+
+    /// Set whether a resend of this (NACK-able) packet is kept when the RTX ratio cap clears
+    /// the queued resends (default `false`). Its resends are still counted in the ratio, and the
+    /// NACK policy applies to it as to any packet. Meant for the few packets a receiver cannot
+    /// do without, such as the keyframe an SFU switched layers on.
+    pub fn resend_priority(mut self, resend_priority: bool) -> Self {
+        self.resend_priority = resend_priority;
         self
     }
 
@@ -529,6 +560,9 @@ impl StreamTx {
             resend_refusal_log: VecDeque::new(),
             sent_not_nackable: VecDeque::new(),
             cache_replaced_after: None,
+            priority_seqs: VecDeque::new(),
+            priority_over_cap: PriorityOverCap::default(),
+            priority_over_cap_log: VecDeque::new(),
             padding: 0,
             blank_packet: RtpPacket::blank(),
             rtx_cache: RtxCache::new(2000, DEFAULT_RTX_CACHE_DURATION),
@@ -671,11 +705,19 @@ impl StreamTx {
             marker,
             ext_vals,
             nackable,
+            resend_priority,
             payload,
             csrc_count,
             csrc,
             vp8_patch,
         } = rtp;
+
+        if nackable && resend_priority {
+            if self.priority_seqs.len() >= PRIORITY_SEQS_LEN {
+                self.priority_seqs.pop_front();
+            }
+            self.priority_seqs.push_back(seq_no);
+        }
 
         let first_call = self.rtp_and_wallclock.is_none();
 
@@ -1086,18 +1128,28 @@ impl StreamTx {
     }
 
     fn poll_packet_resend(&mut self, now: Instant) -> Option<NextPacket<'_>> {
+        let mut over_cap = None;
         if let Some(ratio_cap) = self.rtx_ratio_cap {
             let ratio = self.rtx_ratio_downsampled(now);
 
-            // If we hit the cap, stop doing resends by clearing those we have queued.
+            // If we hit the cap, stop doing resends by clearing those we have queued, all but
+            // those of packets written with `resend_priority`.
             if ratio > ratio_cap {
-                self.resend_refusals.ratio_cap += self.resends.len() as u64;
-                let cleared: Vec<SeqNo> = self.resends.iter().map(|r| r.seq_no).collect();
+                let mut cleared = Vec::new();
+                self.resends.retain(|r| {
+                    if !r.priority {
+                        cleared.push(r.seq_no);
+                    }
+                    r.priority
+                });
+                self.resend_refusals.ratio_cap += cleared.len() as u64;
                 for seq_no in cleared {
                     self.log_refusal(seq_no, ResendRefusal::RatioCap);
                 }
-                self.resends.clear();
-                return None;
+                if self.resends.is_empty() {
+                    return None;
+                }
+                over_cap = Some(ratio);
             }
         }
 
@@ -1131,6 +1183,16 @@ impl StreamTx {
 
             break (seq_no, in_band);
         };
+
+        if let Some(ratio) = over_cap {
+            let o = &mut self.priority_over_cap;
+            o.sent += 1;
+            o.max_ratio = o.max_ratio.max(ratio);
+            if self.priority_over_cap_log.len() >= REFUSAL_LOG_LEN {
+                self.priority_over_cap_log.pop_front();
+            }
+            self.priority_over_cap_log.push_back((seq_no, ratio));
+        }
 
         // Borrow checker gymnastics. Record the time only when the queued resend is polled.
         let cached = self.rtx_cache.get_cached_packet_by_seq_no(seq_no).unwrap();
@@ -1321,6 +1383,21 @@ impl StreamTx {
         self.resend_refusal_log.iter().copied()
     }
 
+    /// Resends of [`RtpWrite::resend_priority`] packets sent while the RTX ratio was over the
+    /// cap: how many, and the highest ratio.
+    ///
+    /// Read only.
+    pub fn priority_over_cap(&self) -> PriorityOverCap {
+        self.priority_over_cap
+    }
+
+    /// The last 8192 of those resends, oldest first, each with the ratio it was sent at.
+    ///
+    /// Read only.
+    pub fn priority_over_cap_log(&self) -> impl Iterator<Item = (SeqNo, f32)> + '_ {
+        self.priority_over_cap_log.iter().copied()
+    }
+
     fn log_refusal(&mut self, seq_no: SeqNo, why: ResendRefusal) {
         if self.resend_refusal_log.len() >= REFUSAL_LOG_LEN {
             self.resend_refusal_log.pop_front();
@@ -1423,6 +1500,7 @@ impl StreamTx {
                 seq_no,
                 queued_at: now,
                 payload_size,
+                priority: self.priority_seqs.contains(&seq_no),
             };
             self.resends.push_back(resend);
         }
@@ -1743,6 +1821,8 @@ struct Resend {
     seq_no: SeqNo,
     queued_at: Instant,
     payload_size: usize,
+    /// Written with [`RtpWrite::resend_priority`]: kept when the RTX ratio cap clears the queue.
+    priority: bool,
 }
 
 /// The queue of scheduled resends, with a count of queued resends per sequence number.
@@ -1780,6 +1860,15 @@ impl Resends {
     fn clear(&mut self) {
         self.queue.clear();
         self.queued.clear();
+    }
+
+    /// Keeps only the queued resends `keep` returns true for, in order.
+    fn retain(&mut self, mut keep: impl FnMut(&Resend) -> bool) {
+        self.queue.retain(|r| keep(r));
+        self.queued.clear();
+        for r in &self.queue {
+            *self.queued.entry(r.seq_no).or_insert(0) += 1;
+        }
     }
 
     fn is_empty(&self) -> bool {
@@ -1987,6 +2076,62 @@ mod test {
     }
 
     #[test]
+    fn ratio_cap_keeps_priority_resends_only() {
+        let now = Instant::now();
+        let over_cap = |stream: &mut StreamTx| {
+            stream.rtx_ratio_cap = Some(0.15);
+            stream.rtx_ratio = (0.0, already_happened());
+            let mut tx = ValueHistory::default();
+            tx.push(now, 100);
+            let mut rtx = ValueHistory::default();
+            rtx.push(now, 900);
+            stream.stats.bytes_transmitted = Some(tx);
+            stream.stats.bytes_retransmitted = Some(rtx);
+        };
+        let queue = |stream: &mut StreamTx| {
+            let entries = [3_u16, 4, 5].map(|pid| NackEntry { pid, blp: 0 });
+            stream.handle_nack(entries.into_iter(), now);
+        };
+
+        // Without priority packets the cap clears every queued resend, as before.
+        let mut stream = nack_policy_stream(now);
+        over_cap(&mut stream);
+        queue(&mut stream);
+        assert!(stream.poll_packet_resend(now).is_none());
+        assert_eq!(stream.resend_refusals().ratio_cap, 3);
+        assert_eq!(stream.priority_over_cap(), PriorityOverCap::default());
+
+        // A resend of a packet written with resend_priority survives the clear.
+        let mut stream = nack_policy_stream(now);
+        over_cap(&mut stream);
+        stream.priority_seqs.push_back(4.into());
+        queue(&mut stream);
+        let next = stream.poll_packet_resend(now).expect("the priority resend");
+        assert!(matches!(next.kind, NextPacketKind::Resend(sn) if *sn == 4));
+        assert!(stream.poll_packet_resend(now).is_none());
+        assert_eq!(stream.resend_refusals().ratio_cap, 2);
+        let log: Vec<u64> = stream.resend_refusal_log().map(|(sn, _)| *sn).collect();
+        assert_eq!(log, vec![3, 5]);
+        let o = stream.priority_over_cap();
+        assert_eq!(o.sent, 1);
+        assert!((o.max_ratio - 0.9).abs() < 1e-6, "{o:?}");
+        assert_eq!(stream.priority_over_cap_log().count(), 1);
+
+        // write_rtp remembers the flag for NACK-able packets only.
+        let mut stream = nack_policy_stream(now);
+        stream.write_rtp(
+            RtpWrite::new(96.into(), 11.into(), 0, now, vec![1; 10])
+                .nackable(true)
+                .resend_priority(true),
+        );
+        stream.write_rtp(
+            RtpWrite::new(96.into(), 12.into(), 0, now, vec![1; 10]).resend_priority(true),
+        );
+        stream.write_rtp(RtpWrite::new(96.into(), 13.into(), 0, now, vec![1; 10]).nackable(true));
+        assert_eq!(stream.priority_seqs, [SeqNo::from(11)]);
+    }
+
+    #[test]
     fn nack_without_policy_resends_every_time() {
         let now = Instant::now();
         let mut stream = nack_policy_stream(now);
@@ -2135,6 +2280,7 @@ mod test {
             seq_no: seq_no.into(),
             queued_at: now,
             payload_size: 100,
+            priority: false,
         };
         let mut resends = Resends::default();
         assert!(!resends.contains(1.into()));
@@ -2415,6 +2561,7 @@ mod test {
             seq_no: 7.into(),
             queued_at: first_unsent,
             payload_size: 123,
+            priority: false,
         });
         stream.queue_state(now);
 
