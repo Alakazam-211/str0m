@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Add `StreamTx::resend_refusals`: read-only counts of NACKed packets not resent, by reason
   * Add `Bwe::sent_bitrate`: the sent rate of TWCC-sequenced packets over the last 500 ms, read only
   * Add `Bwe::acked_bitrate`: the acknowledged (TWCC) rate over the last 500 ms, read only
   * Apply upstream DTLS inactive-state handling (upstream 976d38f6)
