@@ -843,6 +843,7 @@ use media::{MediaAdded, MediaChanged, MediaData};
 pub mod change;
 
 mod util;
+pub use util::set_map_hash_seed;
 use util::{Soonest, not_happening};
 
 mod session;
