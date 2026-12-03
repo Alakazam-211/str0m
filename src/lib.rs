@@ -845,6 +845,17 @@ pub mod change;
 mod util;
 use util::{Soonest, not_happening};
 
+/// The instant str0m's wall-clock conversions count from (NTP and unix times of `Instant`s, and
+/// the "long ago" start value of its timers).
+///
+/// It is fixed once per process, at the first conversion (normally the first `Rtc`'s first
+/// `handle_input`), so a run that must not depend on what ran before it in the same process can
+/// start its own clock at a fixed distance from it. Read only: reading it fixes it, as that first
+/// conversion would.
+pub fn time_origin() -> Instant {
+    util::already_happened()
+}
+
 mod session;
 use session::Session;
 
