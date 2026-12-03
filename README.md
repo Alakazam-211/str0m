@@ -53,6 +53,9 @@ str0m's licence and credits are unchanged. Each line names the fork commit.
 - `344d90e1` `StreamTx::resend_refusal_log`: the same refusals per packet (the last 8192, each
   with its reason; a packet not cached is told apart as sent not NACK-able, sent before the RTX
   cache was replaced, or evicted). Observation only.
+- `9455621f` `deterministic-hash` feature, off by default: the internal per-stream maps use a
+  fixed-key hasher, so their iteration order (the pacer's and pollers' tie-breaks) is the same in
+  every process, for reproducible simulations and tests. Without it nothing changes.
 
 It also carries one upstream contributor's commit ahead of its release: `7a925e9c`, NACK
 retransmission without RTX via in-band resend on the main SSRC, by Jury Jaraševič
