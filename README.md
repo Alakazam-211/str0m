@@ -57,6 +57,10 @@ str0m's licence and credits are unchanged. Each line names the fork commit.
   unless a thread asks for keys derived from a seed; their iteration order (the pacer's and
   pollers' tie-breaks) then follows the seed, for reproducible simulations and tests. A run-time
   opt-in, so no build setting can turn it on for a release.
+- `RtpWrite::resend_priority` (off by default): a resend of a packet written with it is kept
+  when the RTX ratio cap clears the queued resends; its bytes still count in the ratio and the
+  NACK policy applies as before. `StreamTx::priority_over_cap` and `priority_over_cap_log`
+  observe how often that sent a resend over the cap. Without the flag nothing changes.
 
 It also carries one upstream contributor's commit ahead of its release: `7a925e9c`, NACK
 retransmission without RTX via in-band resend on the main SSRC, by Jury Jaraševič
