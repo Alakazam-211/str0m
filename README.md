@@ -41,6 +41,9 @@ str0m's licence and credits are unchanged. Each line names the fork commit.
   packets at, when that is higher than the acknowledged bitrate.
 - `9788fcc1` A burst the link spreads out counts as link-limited: the check needs a receive span of
   at least 10 ms, not a send span.
+- `Bwe::acked_bitrate`: a read-only accessor for the rate the remote acknowledged this side's
+  packets at (TWCC) over the last 500 ms of its receive times. Observation only; the estimator
+  does not read it.
 
 It also carries one upstream contributor's commit ahead of its release: `7a925e9c`, NACK
 retransmission without RTX via in-band resend on the main SSRC, by Jury Jaraševič

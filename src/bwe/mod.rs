@@ -22,6 +22,7 @@ use crate::rtp_::{Bitrate, DataSize, TwccClusterId, TwccSendRecord, TwccSeq};
 use crate::util::Soonest;
 
 mod acked_bitrate_estimator;
+mod acked_recent;
 mod alr_detector;
 pub(crate) mod api;
 mod delay;
@@ -33,6 +34,7 @@ mod smoother;
 mod time;
 
 use acked_bitrate_estimator::AckedBitrateEstimator;
+use acked_recent::AckedRecent;
 use alr_detector::AlrDetector;
 use delay::DelayController;
 use link_capacity_estimator::LinkCapacityEstimator;
@@ -111,6 +113,12 @@ impl Bwe {
         self.bwe.last_estimate()
     }
 
+    /// The rate the remote received the acknowledged packets at over the last 500 ms of its
+    /// receive time (observation only).
+    pub fn acked_recent_bitrate(&self) -> Option<Bitrate> {
+        self.bwe.acked_recent.bitrate()
+    }
+
     pub fn on_media_sent(&mut self, payload_size: DataSize, is_padding: bool, now: Instant) {
         if !is_padding {
             // Update ALR detector with media bytes sent
@@ -131,6 +139,9 @@ struct SendSideBandwidthEstimator {
     delay_controller: DelayController,
     loss_controller: LossController,
     acked_bitrate_estimator: AckedBitrateEstimator,
+    /// The acknowledged rate over the last 500 ms, for the application only (nothing here
+    /// reads it).
+    acked_recent: AckedRecent,
     probe_control: ProbeControl,
     probe_estimator: ProbeEstimator,
     started_at: Option<Instant>,
@@ -154,6 +165,7 @@ impl SendSideBandwidthEstimator {
                 INITIAL_BITRATE_WINDOW,
                 BITRATE_WINDOW,
             ),
+            acked_recent: AckedRecent::default(),
             probe_control: ProbeControl::new(),
             probe_estimator: ProbeEstimator::new(),
             started_at: None,
@@ -225,6 +237,8 @@ impl SendSideBandwidthEstimator {
         for acked_packet in acked_packets.iter() {
             self.acked_bitrate_estimator
                 .update(acked_packet.remote_recv_time, acked_packet.size);
+            self.acked_recent
+                .push(acked_packet.remote_recv_time, acked_packet.size);
         }
 
         let acked_bitrate = self.acked_bitrate_estimator.current_estimate();
