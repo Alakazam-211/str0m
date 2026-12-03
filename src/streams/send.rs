@@ -137,6 +137,9 @@ pub struct StreamTx {
     /// Scheduled resends due to NACK or spurious padding.
     resends: Resends,
 
+    /// NACKed packets not resent, by reason (observation only).
+    resend_refusals: ResendRefusals,
+
     /// Requested padding, that has not been turned into packets yet.
     padding: usize,
 
@@ -185,6 +188,25 @@ pub struct StreamTx {
 
     /// MTU warn threshold; used to cap spurious-padding RTX cache lookups.
     mtu_warn: usize,
+}
+
+/// NACKed packets this stream did not resend, by reason ([`StreamTx::resend_refusals`]).
+/// Counted only; nothing reads them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResendRefusals {
+    /// The packet was not in the RTX cache when the NACK arrived (expired, flushed, or written
+    /// not NACK-able).
+    pub not_cached: u64,
+    /// The packet had been resent [`NackPolicy::max_resends`] times already.
+    pub max_resends: u64,
+    /// The NACK arrived within the hold-off of the packet's last send.
+    pub held: u64,
+    /// The resend queue was full ([`NackPolicy::max_queued_resends`]).
+    pub queue_full: u64,
+    /// Queued resends cleared because the retransmission ratio was over the RTX ratio cap.
+    pub ratio_cap: u64,
+    /// A queued resend whose packet had left the RTX cache by the time it was to be sent.
+    pub gone_at_send: u64,
 }
 
 /// Per-packet limits on answering incoming NACKs, set with [`StreamTx::set_nack_policy`].
@@ -469,6 +491,7 @@ impl StreamTx {
             queue_info: None,
             unpaced: None,
             resends: Resends::default(),
+            resend_refusals: ResendRefusals::default(),
             padding: 0,
             blank_packet: RtpPacket::blank(),
             rtx_cache: RtxCache::new(2000, DEFAULT_RTX_CACHE_DURATION),
@@ -1023,6 +1046,7 @@ impl StreamTx {
 
             // If we hit the cap, stop doing resends by clearing those we have queued.
             if ratio > ratio_cap {
+                self.resend_refusals.ratio_cap += self.resends.len() as u64;
                 self.resends.clear();
                 return None;
             }
@@ -1036,6 +1060,7 @@ impl StreamTx {
             // The seq_no could simply be too old to exist in the buffer, in which
             // case we will not do a resend.
             let Some(pkt) = pkt else {
+                self.resend_refusals.gone_at_send += 1;
                 continue;
             };
 
@@ -1231,6 +1256,13 @@ impl StreamTx {
         }
     }
 
+    /// The NACKed packets this stream did not resend, by reason, since it was created.
+    ///
+    /// Read only: counting them changes nothing.
+    pub fn resend_refusals(&self) -> ResendRefusals {
+        self.resend_refusals
+    }
+
     pub(crate) fn handle_nack(
         &mut self,
         entries: impl Iterator<Item = NackEntry>,
@@ -1256,6 +1288,7 @@ impl StreamTx {
         for seq_no in iter {
             let Some(cached) = self.rtx_cache.get_cached_packet_by_seq_no(seq_no) else {
                 // Packet was not available in RTX cache, it has probably expired.
+                self.resend_refusals.not_cached += 1;
                 continue;
             };
             let state = &mut cached.nack;
@@ -1272,20 +1305,24 @@ impl StreamTx {
             let queued = self.resends.contains(seq_no);
             let recent = cached.last_resend.is_some_and(resent_within_rtt);
             if policy.is_none() && (queued || recent) {
+                self.resend_refusals.held += 1;
                 continue;
             }
 
             if let Some(p) = policy {
                 let hold = hold_of(&p);
                 if state.resends >= p.max_resends {
+                    self.resend_refusals.max_resends += 1;
                     continue;
                 }
                 let check_interval = state.resends > 0 || p.hold_after_send;
                 if check_interval && now.saturating_duration_since(state.last_at) <= hold {
+                    self.resend_refusals.held += 1;
                     continue;
                 }
                 if self.resends.len() >= p.max_queued_resends {
                     self.stats.increase_resends_dropped();
+                    self.resend_refusals.queue_full += 1;
                     continue;
                 }
                 state.resends += 1;
@@ -1894,6 +1931,16 @@ mod test {
         assert_eq!(stream.stats.nack_policy_counts(), (4, 0));
         // Other packets are unaffected; unknown SNs are ignored.
         assert_eq!(nack(&mut stream, &[5, 400], ms(1000)), 1);
+        // Every refusal is counted by its reason.
+        assert_eq!(
+            stream.resend_refusals(),
+            ResendRefusals {
+                not_cached: 1,
+                max_resends: 2,
+                held: 4,
+                ..ResendRefusals::default()
+            }
+        );
     }
 
     #[test]
