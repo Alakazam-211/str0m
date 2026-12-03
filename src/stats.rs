@@ -1,12 +1,13 @@
 //! Statistics events.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use crate::Bitrate;
 use crate::rtp::SeqNo;
 use crate::rtp_::{Mid, Rid};
+use crate::util::HashMap;
 use crate::{io::Protocol, rtp_::MidRid};
 
 pub(crate) struct Stats {
@@ -39,8 +40,8 @@ impl StatsSnapshot {
             rx: 0,
             egress_loss_fraction: None,
             ingress_loss_fraction: None,
-            ingress: HashMap::new(),
-            egress: HashMap::new(),
+            ingress: HashMap::default(),
+            egress: HashMap::default(),
             rtt: None,
             bwe_tx: None,
             selected_candidate_pair: None,
