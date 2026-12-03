@@ -114,13 +114,6 @@ apple-crypto = ["dep:str0m-apple-crypto"]
 vendored = ["str0m-openssl?/vendored"]
 unversioned = []
 
-# Gives the internal per-stream maps (send/receive streams, stats, payloaders, sequence lookups)
-# a fixed-key hasher, so their iteration order, and with it the pacer's and pollers' tie-breaks,
-# is the same in every process: for reproducible simulations and tests only. Off by default:
-# the receive maps are keyed by the remote peer's SSRCs, and fixed keys would let a peer pick
-# colliding ones.
-deterministic-hash = []
-
 # Redacts personally identifiable information (PII) from logs debug and above
 pii = ["str0m-proto/pii", "is/pii"]
 
