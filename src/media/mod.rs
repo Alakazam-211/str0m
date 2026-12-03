@@ -1,6 +1,6 @@
 //! Media (audio/video) related content.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ use crate::format::Vp9PacketizerMode;
 use crate::sdp::Simulcast as SdpSimulcast;
 use crate::sdp::{MediaLine, Msid, is_no_stream};
 use crate::streams::{RtpPacket, Streams};
-use crate::util::already_happened;
+use crate::util::{HashMap, already_happened};
 
 mod event;
 pub use event::*;
@@ -745,8 +745,8 @@ impl Default for Media {
             simulcast: None,
             rids_rx: Rids::Any,
             rids_tx: Rids::None,
-            payloaders: HashMap::new(),
-            depayloaders: HashMap::new(),
+            payloaders: HashMap::default(),
+            depayloaders: HashMap::default(),
             to_payload: VecDeque::default(),
             last_tele_end: None,
             need_open_event: true,

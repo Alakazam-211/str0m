@@ -13,6 +13,20 @@ pub(crate) use time_tricks::{already_happened, epoch_to_beginning};
 mod average;
 pub(crate) use average::MovingAverage;
 
+/// The internal per-stream map: `std`'s `HashMap` with its per-process random keys, or with
+/// fixed keys under the `deterministic-hash` feature (reproducible iteration order).
+#[cfg(not(feature = "deterministic-hash"))]
+pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V>;
+
+/// The internal per-stream map: `std`'s `HashMap` with its per-process random keys, or with
+/// fixed keys under the `deterministic-hash` feature (reproducible iteration order).
+#[cfg(feature = "deterministic-hash")]
+pub(crate) type HashMap<K, V> = std::collections::HashMap<
+    K,
+    V,
+    std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>,
+>;
+
 pub(crate) trait Soonest {
     fn soonest(self, other: Self) -> Self;
 }
