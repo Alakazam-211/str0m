@@ -58,6 +58,48 @@ impl AckedRecent {
     }
 }
 
+/// The packets this side sent with a transport-wide sequence number over the last
+/// [`ACKED_RECENT_WINDOW`] of local send time, with the sizes the TWCC records carry, so the
+/// rate compares with the acknowledged one. Observation only: nothing in the estimator reads it.
+#[derive(Debug, Default)]
+pub(crate) struct SentRecent {
+    /// (local send time, size), in send order.
+    packets: VecDeque<(Instant, DataSize)>,
+    /// The first send time seen (the rate needs a whole window of history).
+    first: Option<Instant>,
+}
+
+impl SentRecent {
+    /// One packet sent at `at`.
+    pub(crate) fn push(&mut self, at: Instant, size: DataSize) {
+        let _ = self.first.get_or_insert(at);
+        self.packets.push_back((at, size));
+        while let Some(&(t, _)) = self.packets.front() {
+            if at.saturating_duration_since(t) >= ACKED_RECENT_WINDOW {
+                self.packets.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// The bytes sent in the [`ACKED_RECENT_WINDOW`] up to `now`, over that window; `None`
+    /// until a whole window has passed since the first packet.
+    pub(crate) fn bitrate(&self, now: Instant) -> Option<Bitrate> {
+        let first = self.first?;
+        if now.saturating_duration_since(first) < ACKED_RECENT_WINDOW {
+            return None;
+        }
+        let sum: i64 = self
+            .packets
+            .iter()
+            .filter(|(t, _)| now.saturating_duration_since(*t) <= ACKED_RECENT_WINDOW)
+            .map(|(_, s)| s.as_bytes_i64())
+            .sum();
+        Some(DataSize::bytes(sum) / ACKED_RECENT_WINDOW)
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -78,8 +120,27 @@ mod test {
         assert_eq!(a.bitrate().map(|b| b.as_u64()), Some(1_000_000));
         // half the rate from 2 s on: after a window it reads 0.5 Mbit/s
         for i in 0..60 {
-            a.push(t0 + Duration::from_millis(2_000 + i * 20), DataSize::bytes(1_250));
+            a.push(
+                t0 + Duration::from_millis(2_000 + i * 20),
+                DataSize::bytes(1_250),
+            );
         }
         assert_eq!(a.bitrate().map(|b| b.as_u64()), Some(500_000));
+    }
+
+    #[test]
+    fn sent_rate_over_the_window_before_now() {
+        let t0 = Instant::now();
+        let mut s = SentRecent::default();
+        // 1,250 bytes every 10 ms for 1 s: 1 Mbit/s
+        for i in 0..100 {
+            s.push(t0 + Duration::from_millis(i * 10), DataSize::bytes(1_250));
+        }
+        let now = t0 + Duration::from_millis(1_000);
+        assert_eq!(s.bitrate(now).map(|b| b.as_u64()), Some(1_000_000));
+        // nothing sent for 250 ms: half the window is empty
+        let later = t0 + Duration::from_millis(1_250);
+        assert_eq!(s.bitrate(later).map(|b| b.as_u64()), Some(500_000));
+        assert_eq!(SentRecent::default().bitrate(now), None, "no packet yet");
     }
 }

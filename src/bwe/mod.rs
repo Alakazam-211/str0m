@@ -33,7 +33,7 @@ mod robust_throughput_estimator;
 mod smoother;
 mod time;
 
-use acked_recent::AckedRecent;
+use acked_recent::{AckedRecent, SentRecent};
 use alr_detector::AlrDetector;
 use delay::DelayController;
 use link_capacity_estimator::LinkCapacityEstimator;
@@ -119,6 +119,17 @@ impl Bwe {
         self.bwe.acked_recent.bitrate()
     }
 
+    /// One packet sent with a transport-wide sequence number (observation only).
+    pub fn on_twcc_sent(&mut self, size: DataSize, now: Instant) {
+        self.bwe.sent_recent.push(now, size);
+    }
+
+    /// The rate of the packets sent with a transport-wide sequence number over the 500 ms
+    /// before `now` (observation only).
+    pub fn sent_recent_bitrate(&self, now: Instant) -> Option<Bitrate> {
+        self.bwe.sent_recent.bitrate(now)
+    }
+
     pub fn on_media_sent(&mut self, payload_size: DataSize, is_padding: bool, now: Instant) {
         if !is_padding {
             // Update ALR detector with media bytes sent
@@ -152,6 +163,8 @@ struct SendSideBandwidthEstimator {
     /// The acknowledged rate over the last 500 ms, for the application only (nothing here
     /// reads it).
     acked_recent: AckedRecent,
+    /// The sent rate over the last 500 ms with the same sizes, for the application only.
+    sent_recent: SentRecent,
     probe_control: ProbeControl,
     probe_estimator: ProbeEstimator,
     // First nonempty transport feedback; starts loss estimation and enables ALR probing.
@@ -245,6 +258,7 @@ impl SendSideBandwidthEstimator {
             loss_controller,
             acked_bitrate_estimator: RobustThroughputEstimator::default(),
             acked_recent: AckedRecent::default(),
+            sent_recent: SentRecent::default(),
             probe_control: ProbeControl::new(),
             probe_estimator: ProbeEstimator::new(),
             started_at: None,

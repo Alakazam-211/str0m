@@ -114,4 +114,14 @@ impl<'a> Bwe<'a> {
     pub fn acked_bitrate(&self) -> Option<Bitrate> {
         self.0.session.acked_recent_bitrate()
     }
+
+    /// The rate this side sent packets with a transport-wide sequence number at over the 500 ms
+    /// before `now`, with the sizes TWCC records (so it compares with
+    /// [`Bwe::acked_bitrate`]). `None` without BWE or until 500 ms have passed since the
+    /// first such packet.
+    ///
+    /// Read only: it does not change the estimate or anything else.
+    pub fn sent_bitrate(&self, now: std::time::Instant) -> Option<Bitrate> {
+        self.0.session.sent_recent_bitrate(now)
+    }
 }
