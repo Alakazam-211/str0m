@@ -104,6 +104,13 @@ impl Bwe {
         self.bwe.stale_loss_recovery = enabled;
     }
 
+    /// No loss limit without reported loss (`RtcConfig::set_bwe_loss_limit_needs_loss`; off by
+    /// default).
+    pub fn set_loss_limit_needs_loss(&mut self, enabled: bool) {
+        self.bwe.loss_limit_needs_loss = enabled;
+        self.bwe.loss_controller.set_limit_needs_loss(enabled);
+    }
+
     pub fn update<'t>(
         &mut self,
         records: impl Iterator<Item = &'t crate::rtp_::TwccSendRecord>,
@@ -176,6 +183,8 @@ struct SendSideBandwidthEstimator {
     last_feedback: Option<Instant>,
     /// Loss-limited evidence turns stale without feedback (off by default).
     stale_loss_recovery: bool,
+    /// No loss limit without reported loss (off by default).
+    loss_limit_needs_loss: bool,
 }
 
 impl SendSideBandwidthEstimator {
@@ -203,6 +212,7 @@ impl SendSideBandwidthEstimator {
             last_updated_estimate: None,
             last_feedback: None,
             stale_loss_recovery: false,
+            loss_limit_needs_loss: false,
         }
     }
 
@@ -480,8 +490,12 @@ impl SendSideBandwidthEstimator {
 
     pub fn reset(&mut self, init_bitrate: Bitrate) {
         let stale_loss_recovery = self.stale_loss_recovery;
+        let loss_limit_needs_loss = self.loss_limit_needs_loss;
         *self = Self::new(init_bitrate);
         self.stale_loss_recovery = stale_loss_recovery;
+        self.loss_limit_needs_loss = loss_limit_needs_loss;
+        self.loss_controller
+            .set_limit_needs_loss(loss_limit_needs_loss);
     }
 }
 

@@ -166,11 +166,13 @@ impl Session {
             id = (*id >> 1).into();
         }
         let stale_loss_recovery = config.bwe_stale_loss_recovery;
+        let loss_limit_needs_loss = config.bwe_loss_limit_needs_loss;
         let (pacer, bwe) = if let Some(config) = &config.bwe_config {
             let rate = config.initial_bitrate;
             let pacer = PacerImpl::leaky_bucket(rate * 2.0);
             let mut bwe = Bwe::new(rate);
             bwe.set_stale_loss_recovery(stale_loss_recovery);
+            bwe.set_loss_limit_needs_loss(loss_limit_needs_loss);
             (pacer, Some(bwe))
         } else {
             (PacerImpl::null(), None)

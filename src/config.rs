@@ -55,6 +55,7 @@ pub struct RtcConfig {
     pub(crate) enable_raw_packets: bool,
     pub(crate) twcc_report_every_loss: bool,
     pub(crate) bwe_stale_loss_recovery: bool,
+    pub(crate) bwe_loss_limit_needs_loss: bool,
     pub(crate) dtls_version: DtlsVersion,
     pub(crate) vp9_packetizer_mode: Vp9PacketizerMode,
     pub(crate) snap_enabled: bool,
@@ -732,6 +733,20 @@ impl RtcConfig {
         self
     }
 
+    /// With BWE on: while no loss is reported in the loss controller's observation window, it
+    /// does not limit the estimate (it stays delay-based and sets no HOLD). Off by default: a
+    /// delay-based dip copied into the loss-limited estimate can enter "decreasing" and hold the
+    /// estimate below the delay-based one, then rise only with the acknowledged rate.
+    pub fn set_bwe_loss_limit_needs_loss(mut self, enabled: bool) -> Self {
+        self.bwe_loss_limit_needs_loss = enabled;
+        self
+    }
+
+    /// Whether [`RtcConfig::set_bwe_loss_limit_needs_loss`] is on.
+    pub fn bwe_loss_limit_needs_loss(&self) -> bool {
+        self.bwe_loss_limit_needs_loss
+    }
+
     /// Whether [`RtcConfig::set_bwe_stale_loss_recovery`] is on.
     pub fn bwe_stale_loss_recovery(&self) -> bool {
         self.bwe_stale_loss_recovery
@@ -893,6 +908,7 @@ impl Default for RtcConfig {
             enable_raw_packets: false,
             twcc_report_every_loss: false,
             bwe_stale_loss_recovery: false,
+            bwe_loss_limit_needs_loss: false,
             dtls_version: DtlsVersion::Dtls12,
             vp9_packetizer_mode: Vp9PacketizerMode::default(),
             snap_enabled: false,
