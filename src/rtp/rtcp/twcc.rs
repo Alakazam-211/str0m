@@ -1161,6 +1161,10 @@ pub struct TwccSendRecord {
 
     /// Media sent for the first time (not a resend, not padding); observation only.
     first_send: bool,
+
+    /// A report had this packet lost before a later one had it received (a late packet);
+    /// observation only.
+    late: bool,
 }
 
 impl TwccSendRecord {
@@ -1182,6 +1186,11 @@ impl TwccSendRecord {
     /// Media sent for the first time: not a resend, not padding.
     pub fn first_send(&self) -> bool {
         self.first_send
+    }
+
+    /// A report had this packet lost before a later one had it received.
+    pub fn late(&self) -> bool {
+        self.late
     }
 
     /// The time we received this TWCC record. [`None`] if no feedback has been received yet.
@@ -1228,6 +1237,7 @@ impl TwccSendRecord {
                 apply_report_counter: 0,
             }),
             first_send: true,
+            late: false,
         }
     }
 }
@@ -1266,6 +1276,7 @@ impl TwccSendRegister {
             // The recv report, derived from TWCC feedback later.
             recv_report: None,
             first_send: true,
+            late: false,
         });
         while self.queue.len() > self.keep {
             self.queue.pop_front();
@@ -1319,6 +1330,12 @@ impl TwccSendRegister {
         ) -> bool {
             if r.seq() != seq {
                 return false;
+            }
+
+            if remote_recv_time.is_some()
+                && matches!(r.recv_report, Some(rr) if rr.remote_recv_time.is_none())
+            {
+                r.late = true;
             }
 
             let apply_report_counter = match r.recv_report {

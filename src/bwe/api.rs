@@ -92,7 +92,9 @@ impl<'a> Bwe<'a> {
         self.0.session.sent_recent_bitrate(now)
     }
 
-    /// Delivery as the last TWCC report gave it, over the very packets it newly covered: the
+    /// Delivery as the last TWCC report gave it, over the very packets it newly covered (a
+    /// packet one report had lost and a later one received counts as sent once, with the first,
+    /// and as received with the second): the
     /// bytes (and packets) of those it reported received against the bytes (and packets) of all
     /// of them, with the sizes TWCC records, and how many reports have been applied so far (to tell a new report).
     /// `None` without BWE or before the first report that covered a packet.

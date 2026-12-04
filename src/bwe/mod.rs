@@ -249,14 +249,19 @@ impl SendSideBandwidthEstimator {
         let mut acked_count = 0_u64;
         let (mut first_acked, mut first_sent) = (0_u64, 0_u64);
         for record in send_records.iter() {
-            sent_bytes += record.size() as u64;
             let received = record.remote_recv_time().is_some();
+            // A late packet was counted sent (and lost) by the report that had it lost: now it
+            // is only counted received, so each packet is counted sent once.
+            let counted = received && record.late();
+            if !counted {
+                sent_bytes += record.size() as u64;
+            }
             if received {
                 acked_bytes += record.size() as u64;
                 acked_count += 1;
             }
             if record.first_send() {
-                first_sent += 1;
+                first_sent += u64::from(!counted);
                 first_acked += u64::from(received);
             }
         }
@@ -267,7 +272,10 @@ impl SendSideBandwidthEstimator {
                 acked_bytes,
                 sent_bytes,
                 acked_packets: acked_count,
-                sent_packets: send_records.len() as u64,
+                sent_packets: send_records
+                    .iter()
+                    .filter(|r| !(r.late() && r.remote_recv_time().is_some()))
+                    .count() as u64,
                 first_acked_packets: first_acked,
                 first_sent_packets: first_sent,
             });
@@ -566,7 +574,32 @@ impl fmt::Display for BandwidthUsage {
 #[cfg(test)]
 mod report_delivery_test {
     use super::*;
-    use crate::rtp_::{Twcc, TwccPacketId, TwccSendRegister};
+    use crate::rtp_::{Twcc, TwccPacketId, TwccRecvRegister, TwccSendRegister};
+
+    #[test]
+    fn report_delivery_counts_a_late_packet_sent_once() {
+        let now = Instant::now();
+        let mut send = TwccSendRegister::new(100);
+        for i in 0..5_u64 {
+            send.register_seq(TwccPacketId::new(i), now, 100);
+        }
+        let mut recv = TwccRecvRegister::new(100);
+        let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(1000));
+        let (mut acked, mut sent) = (0, 0);
+        let ms = Duration::from_millis;
+        for (seq, at) in [(1_u64, 10), (3, 20), (2, 25), (4, 30)] {
+            recv.update_seq(seq.into(), now + ms(at));
+            let twcc = recv.build_report(1000).unwrap();
+            if let Some(records) = send.apply_report(twcc, now + ms(at + 20)) {
+                bwe.update(records, now + ms(at + 20));
+                let d = bwe.report_delivery.unwrap();
+                acked += d.first_acked_packets;
+                sent += d.first_sent_packets;
+            }
+        }
+        // 1..=4 each counted sent once and received once; 2 was reported lost, then received
+        assert_eq!((acked, sent), (4, 4));
+    }
 
     #[test]
     fn report_delivery_counts_the_packets_a_report_covers() {
