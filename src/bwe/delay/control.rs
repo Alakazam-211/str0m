@@ -42,6 +42,10 @@ pub struct DelayController {
     next_timeout: Instant,
     /// The last time we ingested a TWCC report.
     last_twcc_report: Instant,
+
+    /// Diagnostics: probe results applied, and the last one.
+    diag_probes: u32,
+    diag_last_probe: Option<Bitrate>,
 }
 
 /// Whether `packets` took noticeably longer to arrive than to be sent (the path, not the sender,
@@ -102,6 +106,8 @@ impl DelayController {
             max_rtt_history: VecDeque::default(),
             next_timeout: already_happened(),
             last_twcc_report: already_happened(),
+            diag_probes: 0,
+            diag_last_probe: None,
         }
     }
 
@@ -144,6 +150,10 @@ impl DelayController {
         }
 
         let new_hypothesis = self.trendline_estimator.hypothesis();
+        if let Some(p) = probe_bitrate {
+            self.diag_probes += 1;
+            self.diag_last_probe = Some(p);
+        }
 
         // Does the path deliver this feedback's packets (after an overuse episode's last
         // decrease: those sent after it) slower than they were sent?
@@ -202,6 +212,18 @@ impl DelayController {
     /// Get the latest estimate.
     pub fn last_estimate(&self) -> Option<Bitrate> {
         self.last_estimate
+    }
+
+    /// Diagnostics only.
+    pub fn debug_text(&self) -> String {
+        format!(
+            "{} {} probes {} last_probe {:?} delay_est {:?}",
+            self.trendline_estimator.debug_text(),
+            self.rate_control.debug_text(),
+            self.diag_probes,
+            self.diag_last_probe,
+            self.last_estimate
+        )
     }
 
     /// Whether the delay-based detector currently signals overuse.

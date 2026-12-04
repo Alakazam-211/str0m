@@ -131,6 +131,16 @@ impl Bwe {
         self.bwe.last_estimate()
     }
 
+    /// Diagnostics only: the delay controller's trendline and rate control.
+    pub fn delay_debug(&self) -> String {
+        self.bwe.delay_controller.debug_text()
+    }
+
+    /// Diagnostics only (never for release): ignore the loss controller.
+    pub fn set_diag_delay_only(&mut self, enabled: bool) {
+        self.bwe.diag_delay_only = enabled;
+    }
+
     /// Diagnostics only: the loss controller's state and bounds, the age of the last reported
     /// loss.
     pub fn loss_debug(&self, now: Instant) -> String {
@@ -200,6 +210,9 @@ struct SendSideBandwidthEstimator {
     loss_limit_needs_loss: bool,
     /// Diagnostics: when a TWCC report last had a lost packet.
     last_loss_at: Option<Instant>,
+    /// Diagnostics only (never for release): the loss controller is ignored, the estimate is
+    /// delay-based only.
+    diag_delay_only: bool,
 }
 
 impl SendSideBandwidthEstimator {
@@ -229,6 +242,7 @@ impl SendSideBandwidthEstimator {
             stale_loss_recovery: false,
             loss_limit_needs_loss: false,
             last_loss_at: None,
+            diag_delay_only: false,
         }
     }
 
@@ -449,6 +463,9 @@ impl SendSideBandwidthEstimator {
         if self.delay_controller.is_overusing() {
             return BandwidthLimitedCause::DelayBasedLimitedDelayIncreased;
         }
+        if self.diag_delay_only {
+            return BandwidthLimitedCause::DelayBasedLimited;
+        }
 
         match self.loss_controller.loss_based_result().state {
             LossControllerState::DelayBased => BandwidthLimitedCause::DelayBasedLimited,
@@ -468,6 +485,10 @@ impl SendSideBandwidthEstimator {
         let delay_estimate = self.delay_controller.last_estimate();
 
         let loss_result = self.loss_controller.loss_based_result();
+
+        if self.diag_delay_only {
+            return delay_estimate;
+        }
 
         // Only apply loss-based limiting when actively in a loss-limiting state
         match loss_result.state {
@@ -508,7 +529,9 @@ impl SendSideBandwidthEstimator {
     pub fn reset(&mut self, init_bitrate: Bitrate) {
         let stale_loss_recovery = self.stale_loss_recovery;
         let loss_limit_needs_loss = self.loss_limit_needs_loss;
+        let diag_delay_only = self.diag_delay_only;
         *self = Self::new(init_bitrate);
+        self.diag_delay_only = diag_delay_only;
         self.stale_loss_recovery = stale_loss_recovery;
         self.loss_limit_needs_loss = loss_limit_needs_loss;
         self.loss_controller

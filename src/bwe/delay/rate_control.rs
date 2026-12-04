@@ -59,6 +59,14 @@ pub struct RateControl {
 }
 
 impl RateControl {
+    /// Diagnostics only.
+    pub fn debug_text(&self) -> String {
+        format!(
+            "rc {:?} rc_est {} observed {:?}",
+            self.state, self.estimated_bitrate, self.last_observed_bitrate
+        )
+    }
+
     pub fn new(start_bitrate: Bitrate, min_bitrate: Bitrate, max_bitrate: Bitrate) -> Self {
         log_rate_control_state!(State::Increase as i8);
 

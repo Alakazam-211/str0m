@@ -88,6 +88,17 @@ impl<'a> Bwe<'a> {
         self.0.session.loss_debug(now)
     }
 
+    /// Diagnostics only (not for production use): the delay detector's trend, threshold and
+    /// hypothesis, the rate control, and the probe results applied, as text. Read only.
+    pub fn delay_debug(&self) -> Option<String> {
+        self.0.session.delay_debug()
+    }
+
+    /// Diagnostics only, never for release: the estimate ignores the loss controller.
+    pub fn set_diag_delay_only(&mut self, enabled: bool) {
+        self.0.session.set_diag_delay_only(enabled);
+    }
+
     /// The rate this side sent packets with a transport-wide sequence number at over the 500 ms
     /// before `now`, with the sizes TWCC records (so it compares with
     /// [`Bwe::acked_bitrate`]). `None` without BWE or until 500 ms have passed since the

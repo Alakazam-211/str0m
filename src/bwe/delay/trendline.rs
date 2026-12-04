@@ -52,6 +52,11 @@ pub struct TrendlineEstimator {
 
     /// Our current hypothesis about the bandwidth usage.
     hypothesis: BandwidthUsage,
+
+    /// Diagnostics: the last modified trend and how many detections ran.
+    diag_modified_trend: f64,
+    diag_detections: u64,
+    diag_overuse_candidate: usize,
 }
 
 impl TrendlineEstimator {
@@ -68,6 +73,9 @@ impl TrendlineEstimator {
             overuse: None,
             last_threshold_update: None,
             hypothesis: BandwidthUsage::Normal,
+            diag_modified_trend: 0.0,
+            diag_detections: 0,
+            diag_overuse_candidate: 0,
         }
     }
 
@@ -95,6 +103,21 @@ impl TrendlineEstimator {
             );
             self.update_trendline(delay_variation, now);
         }
+    }
+
+    /// Diagnostics only.
+    pub fn debug_text(&self) -> String {
+        format!(
+            "trend {:.4} mtrend {:.2} thr {:.2} hyp {:?} ovc {} det {} smooth {:.2} nvar {}",
+            self.previous_trend,
+            self.diag_modified_trend,
+            self.delay_threshold,
+            self.hypothesis,
+            self.overuse.as_ref().map_or(0, |o| o.count),
+            self.diag_detections,
+            self.smoothed_delay,
+            self.num_delay_variations,
+        )
     }
 
     pub fn hypothesis(&self) -> BandwidthUsage {
@@ -182,6 +205,8 @@ impl TrendlineEstimator {
             * THRESHOLD_GAIN;
 
         log_trendline_modified_trend!(modified_trend, self.delay_threshold);
+        self.diag_modified_trend = modified_trend;
+        self.diag_detections += 1;
 
         if modified_trend > self.delay_threshold {
             let overuse = match &mut self.overuse {
@@ -204,6 +229,7 @@ impl TrendlineEstimator {
             };
 
             overuse.count += 1;
+            self.diag_overuse_candidate = overuse.count;
             trace!(
                 timeoverusing = ?overuse.time_overusing,
                 trend,

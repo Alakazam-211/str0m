@@ -1333,6 +1333,16 @@ impl Session {
         snapshot.ingress_loss_fraction = self.twcc_rx_register.loss();
     }
 
+    pub fn delay_debug(&self) -> Option<String> {
+        self.bwe.as_ref().map(|b| b.delay_debug())
+    }
+
+    pub fn set_diag_delay_only(&mut self, enabled: bool) {
+        if let Some(b) = self.bwe.as_mut() {
+            b.set_diag_delay_only(enabled);
+        }
+    }
+
     pub fn loss_debug(&self, now: Instant) -> Option<String> {
         self.bwe.as_ref().map(|b| b.loss_debug(now))
     }
