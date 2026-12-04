@@ -263,7 +263,18 @@ pub struct TwccRecvRegister {
 
     /// Data to calculate received loss.
     receive_window: ReceiveWindow,
+
+    /// The highest sequence number covered by a report so far. The next report starts right
+    /// after it, so packets lost between two reports are reported lost.
+    last_reported: Option<TwccSeq>,
 }
+
+/// A report starts right after the last reported sequence number only while the packets it would
+/// report missing before the first unreported received one number at most this many: half the
+/// 16-bit transport-wide sequence space, beyond which the report's 16-bit base sequence number
+/// can't be placed unambiguously relative to the packets around it. A longer run of missing
+/// packets (a stream that stopped and restarted) starts the report at the received packet.
+const MAX_MISSING_LEAD: u64 = 1 << 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Receipt {
@@ -281,6 +292,7 @@ impl TwccRecvRegister {
             time_start: None,
             generated_reports: 0,
             receive_window: ReceiveWindow::default(),
+            last_reported: None,
         }
     }
 
@@ -350,7 +362,22 @@ impl TwccRecvRegister {
             self.time_start = Some(first.time);
         }
 
-        let (base_seq, first_time) = (first.seq, first.time);
+        let first_time = first.time;
+        // Start right after the last reported sequence number, so the packets lost since then
+        // are reported lost (draft-holmer-rmcat-transport-wide-cc-extensions-01: the feedback
+        // reports every sequence number from its base, received or not). A packet arriving
+        // late, after it was reported lost, moved `report_from` back to itself and starts the
+        // report there.
+        let base_seq = match self.last_reported {
+            Some(last)
+                if (*last).checked_add(1).is_some_and(|next| {
+                    next < *first.seq && *first.seq - next <= MAX_MISSING_LEAD
+                }) =>
+            {
+                (*last + 1).into()
+            }
+            _ => first.seq,
+        };
         let time_start = self.time_start.expect("a start time");
 
         // The difference between our Twcc reference time and the first ever report start time.
@@ -491,6 +518,14 @@ impl TwccRecvRegister {
 
         self.generated_reports += 1;
 
+        if twcc.status_count > 0 {
+            // A report after a late packet covers from it up to the newest received packet, so
+            // this is the highest reported so far (sequence numbers from before the first one
+            // wrap near u64::MAX, hence the wrapping arithmetic).
+            let last = (*base_seq).wrapping_add(twcc.status_count as u64 - 1);
+            self.last_reported = Some(last.into());
+        }
+
         // clean up
         if self.report_from > self.keep_reported {
             let to_remove = self.report_from - self.keep_reported;
@@ -542,6 +577,9 @@ fn build_interims(
     let report_from = queue.iter().skip(report_from);
 
     let mut prev = (base_seq, base_time);
+    // The report may start before its first received packet (missing packets since the last
+    // report): the base itself is then missing too.
+    let mut first = true;
 
     for r in report_from {
         // The report counts its statuses in 16 bits. End it before a packet it can't
@@ -551,9 +589,15 @@ fn build_interims(
         }
 
         let diff_seq = *r.seq - *prev.0;
+        let missing = if first {
+            diff_seq
+        } else {
+            diff_seq.saturating_sub(1)
+        };
+        first = false;
 
-        if diff_seq > 1 {
-            let mut todo = diff_seq - 1;
+        if missing > 0 {
+            let mut todo = missing;
             while todo > 0 {
                 let n = todo.min(MAX_RUN_LENGTH as u64);
                 interims.push_back(ChunkInterim::Missing(n as u16));
@@ -1693,6 +1737,123 @@ mod test {
         let twcc = Twcc::try_from(&buf[..]).unwrap();
 
         assert_eq!(twcc.delta, vec![Large(400), Large(-16), Small(8)]);
+    }
+
+    /// (seq, received) of each status of `report`, sequence numbers extended from `from`.
+    fn statuses(report: &Twcc, from: u64) -> Vec<(u64, bool)> {
+        report
+            .clone()
+            .into_iter(Instant::now(), from.into())
+            .map(|(seq, st, _)| (*seq, st != NotReceived))
+            .collect()
+    }
+
+    #[test]
+    fn first_report_starts_at_the_first_received_packet() {
+        let mut reg = TwccRecvRegister::new(100);
+        let now = Instant::now();
+        reg.update_seq(10.into(), now);
+        reg.update_seq(12.into(), now + Duration::from_millis(5));
+        let r = reg.build_report(1000).unwrap();
+        assert_eq!(r.base_seq, 10);
+        assert_eq!(statuses(&r, 10), [(10, true), (11, false), (12, true)]);
+    }
+
+    #[test]
+    fn edge_loss_between_two_reports_is_reported_lost() {
+        let mut reg = TwccRecvRegister::new(100);
+        let now = Instant::now();
+        reg.update_seq(1.into(), now);
+        reg.update_seq(2.into(), now + Duration::from_millis(5));
+        let r1 = reg.build_report(1000).unwrap();
+        assert_eq!(statuses(&r1, 1), [(1, true), (2, true)]);
+        // 3 and 4 are lost after the first report's last packet
+        reg.update_seq(5.into(), now + Duration::from_millis(30));
+        let r2 = reg.build_report(1000).unwrap();
+        assert_eq!(r2.base_seq, 3);
+        assert_eq!(statuses(&r2, 3), [(3, false), (4, false), (5, true)]);
+        // no loss since: the next report starts at the next received packet
+        reg.update_seq(6.into(), now + Duration::from_millis(40));
+        let r3 = reg.build_report(1000).unwrap();
+        assert_eq!(statuses(&r3, 6), [(6, true)]);
+    }
+
+    #[test]
+    fn late_packet_reported_lost_then_received_flips_the_send_record_once() {
+        let now = Instant::now();
+        let mut send = TwccSendRegister::new(100);
+        for i in 0..6 {
+            send.register_seq(TwccPacketId::new(i), now, 100);
+        }
+        let mut recv = TwccRecvRegister::new(100);
+        recv.update_seq(1.into(), now + Duration::from_millis(10));
+        let r1 = recv.build_report(1000).unwrap();
+        // 2 is late: reported lost at the edge of the second report
+        recv.update_seq(3.into(), now + Duration::from_millis(20));
+        let r2 = recv.build_report(1000).unwrap();
+        assert_eq!(statuses(&r2, 2), [(2, false), (3, true)]);
+        recv.update_seq(2.into(), now + Duration::from_millis(25));
+        let r3 = recv.build_report(1000).unwrap();
+        assert_eq!(r3.base_seq, 2);
+        assert_eq!(statuses(&r3, 2), [(2, true), (3, true)]);
+
+        let fate = |send: &mut TwccSendRegister, r: Twcc| -> Vec<(u64, bool)> {
+            send.apply_report(r, now + Duration::from_millis(50))
+                .map(|it| {
+                    it.map(|x| (*x.seq(), x.remote_recv_time().is_some()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(fate(&mut send, r1), [(1, true)]);
+        assert_eq!(fate(&mut send, r2), [(2, false), (3, true)]);
+        // 2 flips to received and comes back once; 3, acknowledged before, does not
+        assert_eq!(fate(&mut send, r3), [(2, true)]);
+        let rec2 = send.queue.iter().find(|r| *r.seq() == 2).unwrap();
+        assert!(rec2.remote_recv_time().is_some());
+    }
+
+    #[test]
+    fn edge_loss_across_the_sequence_wrap() {
+        let mut reg = TwccRecvRegister::new(100);
+        let now = Instant::now();
+        let mut put = |reg: &mut TwccRecvRegister, s: u16, ms: u64| {
+            let seq = reg.extend_seq(s).unwrap();
+            reg.update_seq(seq, now + Duration::from_millis(ms));
+        };
+        put(&mut reg, 65_533, 0);
+        put(&mut reg, 65_534, 5);
+        let r1 = reg.build_report(1000).unwrap();
+        assert_eq!(r1.base_seq, 65_533);
+        // 65_535 and 0 lost, 1 received
+        put(&mut reg, 1, 30);
+        let r2 = reg.build_report(1000).unwrap();
+        assert_eq!(r2.base_seq, 65_535);
+        assert_eq!(r2.status_count, 3);
+        assert_eq!(
+            statuses(&r2, 65_535),
+            [(65_535, false), (65_536, false), (65_537, true)]
+        );
+    }
+
+    #[test]
+    fn a_long_missing_run_starts_the_report_at_the_received_packet() {
+        let mut reg = TwccRecvRegister::new(100);
+        let now = Instant::now();
+        reg.update_seq(10.into(), now);
+        let _ = reg.build_report(1000).unwrap();
+        // within the bound: reported lost from 11
+        let near = 11 + MAX_MISSING_LEAD;
+        reg.update_seq(near.into(), now + Duration::from_millis(10));
+        let r = reg.build_report(1000).unwrap();
+        assert_eq!(r.base_seq, 11);
+        assert_eq!(r.status_count as u64, MAX_MISSING_LEAD + 1);
+        // beyond it: the report starts at the received packet
+        let far = near + 1 + MAX_MISSING_LEAD + 1;
+        reg.update_seq(far.into(), now + Duration::from_millis(20));
+        let r = reg.build_report(1000).unwrap();
+        assert_eq!(r.base_seq, far as u16);
+        assert_eq!(statuses(&r, far), [(far, true)]);
     }
 
     #[test]
