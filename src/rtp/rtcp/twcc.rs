@@ -1905,7 +1905,7 @@ mod test {
         let mut reg = TwccRecvRegister::new(100);
         reg.set_report_every_loss(true);
         let now = Instant::now();
-        let mut put = |reg: &mut TwccRecvRegister, s: u16, ms: u64| {
+        let put = |reg: &mut TwccRecvRegister, s: u16, ms: u64| {
             let seq = reg.extend_seq(s).unwrap();
             reg.update_seq(seq, now + Duration::from_millis(ms));
         };
