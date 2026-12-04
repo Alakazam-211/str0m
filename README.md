@@ -11,6 +11,50 @@ calls of the public API.
 This is deliberately not a standard `RTCPeerConnection` API since that isn't a great fit for Rust.
 See more details in below section.
 
+## Fork patches (Alakazam Labs)
+
+This fork of str0m carries patches by Alakazam Labs on top of upstream `main` (base `481357da`,
+after str0m 0.26.0); str0m's licence and credits are unchanged. Each line names the fork commit.
+Every option it adds is off by default.
+
+- `3403eb7c` Let the application supply ICE credentials on restart (`SdpApi::ice_restart_with`,
+  `SdpApi::set_restart_credentials`; test `5996e636`; random, at RFC 8445 sizes: `e1c45c94`).
+- `4777a41d` `StreamTx::set_nack_policy`: per-packet NACK limits (`NackPolicy`: `2dd763f2`,
+  `31a788d0`, `035953fa`). With a policy set, the policy alone decides repeats; without one,
+  upstream's rules apply (one queued resend per packet, at most one resend per round trip).
+- `88cf4601` Resend in-band when the packet's payload type has no RTX payload type; `1308b593`
+  in-band retransmissions are byte-identical to the original; `6ef19f00` an answerer that
+  declined RTX for a codec keeps ignoring the remote's RTX for it after locking.
+- `2b049878` Do not pad on a stream whose media stopped sending.
+- `dfab07ae` Test that a flood of small data channel messages polls on a small stack.
+- `1665fbaf` `reset_stream_tx` keeps the send stream under its new SSRC (test wording `ce20f48f`).
+- `2b14ec53` `MediaEgressStats` carries `packets_resent` and `bytes_resent`.
+- `dbc84e7b` Capped initial probes no longer lower the estimate below the start estimate.
+- `bb7eaaf3`, `e8950659` Test that an empty client Certificate fails the DTLS handshake.
+- `1191c263` TWCC send register: a packet already reported lost is not counted lost again.
+- `9572b0dd`, `1ce7c364`, `cc3d7274`, `9f573ffb` TWCC tests (zero-length runs, large-delta runs,
+  a report far ahead of the sent packets); `5a1f1551`'s saturating arithmetic is replaced by
+  upstream's wrapping iteration in `cc3d7274`.
+- `83bdd8f4` `Bwe::acked_bitrate`, `74043ad5` `Bwe::sent_bitrate`: read-only rates over the last
+  500 ms (observation only; the estimator does not read them).
+- `1c0a47fb` `StreamTx::resend_refusals`, `366aff11` `StreamTx::resend_refusal_log`: read-only
+  counts and a per-packet log of the NACKed packets not resent, by reason.
+- `bce19a1f`, `b1c3bcfa` `set_map_hash_seed`: a run-time, per-thread opt-in for seeded map
+  iteration order (reproducible simulations); std's random keys otherwise.
+- `f45799a6`, `0e24de5e`, `def6b3f1`, `c9582903`, `3da92299` `Bwe::report_delivery`: read-only
+  delivery over the packets the last TWCC report newly covered (observation only).
+- `d65ece34`, `5c079427`, `ab226013` `RtcConfig::set_twcc_report_every_loss` (TWCC feedback reports
+  a loss at the edge between two reports, as browsers do) and `set_bwe_stale_loss_recovery`
+  (loss-limited evidence turns stale after 2 s without feedback, so probing can find capacity
+  again after an idle spell).
+- `abebb3c3` `RtpWrite::resend_priority`: a resend of a packet written with it is kept when the
+  RTX ratio cap clears the queued resends.
+- `7c82a1d7`, `4f77fe98` Test fixes for upstream API changes.
+
+It also carries one upstream contributor's commit ahead of its release: `2e93a54f`, NACK
+retransmission without RTX via in-band resend on the main SSRC, by Jury Jaraševič
+([str0m#980](https://github.com/algesten/str0m/pull/980)).
+
 ## Join us
 
 We are discussing str0m things on Discord. Join us using this [invitation link][discord].
