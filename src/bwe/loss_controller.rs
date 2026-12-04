@@ -211,6 +211,16 @@ impl LossController {
         self.alr_start_time.is_some()
     }
 
+    /// Forgets the loss state (stale evidence: nothing reported for a while): observations,
+    /// HOLD and the recovery window are reset and the state returns to delay-based.
+    pub fn forget_loss_state(&mut self) {
+        self.reset_observations();
+        self.last_hold_info = HoldInfo::default();
+        self.recovering_after_loss_timestamp = Timestamp::DistantPast;
+        self.bandwidth_limit_in_current_window = Bitrate::MAX;
+        self.set_state(LossControllerState::DelayBased);
+    }
+
     /// Reset all observations.
     ///
     /// Called when ALR state transitions to avoid mixing traffic patterns
