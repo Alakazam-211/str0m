@@ -56,6 +56,9 @@ pub struct RateControl {
     fresh_link_limited: Option<bool>,
     /// The rate the newest link-limited feedback's packets were delivered at.
     fresh_delivered: Option<Bitrate>,
+    /// The additive increase assumes packets of up to 1200 bytes (9600 bits); off, the old
+    /// divisor (150) makes the assumed packet about 150 bits (opt-in).
+    packet_size_fix: bool,
 }
 
 impl RateControl {
@@ -76,10 +79,16 @@ impl RateControl {
             episode_decreased_at: None,
             fresh_link_limited: None,
             fresh_delivered: None,
+            packet_size_fix: false,
         }
     }
 
     /// When the last decrease of the current overuse episode was applied, if one was.
+    /// The additive increase assumes 1200-byte packets (9600 bits), as intended (opt-in).
+    pub fn set_packet_size_fix(&mut self, enabled: bool) {
+        self.packet_size_fix = enabled;
+    }
+
     pub fn episode_decreased_at(&self) -> Option<Instant> {
         self.episode_decreased_at
     }
@@ -358,7 +367,14 @@ impl RateControl {
     fn estimated_packet_size(&self) -> f64 {
         // Assume 30 FPS video dominates the send rate
         let bits_per_frame = self.estimated_bitrate.as_f64() / 30.0;
-        let packets_per_frame = (bits_per_frame / (1200.0 / 8.0)).ceil();
+        // 1200-byte packets are 9600 bits; the divisor 1200 / 8 (150) took them for 150 bits,
+        // so the additive step was always its 1000-bit floor (opt-in fix).
+        let max_packet_bits = if self.packet_size_fix {
+            1200.0 * 8.0
+        } else {
+            1200.0 / 8.0
+        };
+        let packets_per_frame = (bits_per_frame / max_packet_bits).ceil();
 
         bits_per_frame / packets_per_frame
     }
@@ -470,6 +486,30 @@ mod test {
 
         fn make_control(estimated_bitrate: u64) -> RateControl {
             RateControl::new(estimated_bitrate.into(), 10_000.into(), 50_000_000.into())
+        }
+
+        #[test]
+        fn additive_step_follows_the_draft_with_the_packet_size_fix() {
+            let now = Instant::now();
+            let mut rc = make_control(3_000_000);
+            rc.set_packet_size_fix(true);
+            // near convergence: the observed rate is the average of the rates at past decreases
+            rc.averaged_observed_bitrate.update(3_000_000.0);
+            rc.last_observed_bitrate = Some(3_000_000.into());
+            rc.last_rtt = Some(duration_ms(40));
+            rc.last_estimate_update = Some(now);
+            rc.increase(3_000_000.into(), now + duration_ms(70));
+            // draft-ietf-rmcat-gcc-02 5.5: alpha = 0.5 * min(time_since_last_update /
+            // response_time, 1), response_time = rtt + 100 ms; packet size: 3 Mbit/s at 30 fps is
+            // 100000 bits a frame, 11 packets of at most 9600 bits, 9090.9 bits each
+            let alpha = 0.5 * (70.0_f64 / 140.0).min(1.0);
+            let packet = 100_000.0 / 11.0;
+            let expected = 3_000_000.0 + (alpha * packet).max(1000.0);
+            assert!(
+                (rc.estimated_bitrate().as_f64() - expected).abs() < 1.0,
+                "{} vs {expected}",
+                rc.estimated_bitrate().as_f64()
+            );
         }
 
         #[test]

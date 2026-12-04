@@ -199,6 +199,11 @@ impl DelayController {
         );
     }
 
+    /// The rate control's additive increase assumes 1200-byte packets (opt-in).
+    pub fn set_packet_size_fix(&mut self, enabled: bool) {
+        self.rate_control.set_packet_size_fix(enabled);
+    }
+
     /// Get the latest estimate.
     pub fn last_estimate(&self) -> Option<Bitrate> {
         self.last_estimate

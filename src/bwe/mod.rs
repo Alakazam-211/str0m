@@ -104,6 +104,13 @@ impl Bwe {
         self.bwe.stale_loss_recovery = enabled;
     }
 
+    /// The delay-based increase assumes 1200-byte packets (`RtcConfig::
+    /// set_bwe_delay_packet_size_fix`; off by default).
+    pub fn set_delay_packet_size_fix(&mut self, enabled: bool) {
+        self.bwe.delay_packet_size_fix = enabled;
+        self.bwe.delay_controller.set_packet_size_fix(enabled);
+    }
+
     /// No loss limit without reported loss (`RtcConfig::set_bwe_loss_limit_needs_loss`; off by
     /// default).
     pub fn set_loss_limit_needs_loss(&mut self, enabled: bool) {
@@ -185,6 +192,8 @@ struct SendSideBandwidthEstimator {
     stale_loss_recovery: bool,
     /// No loss limit without reported loss (off by default).
     loss_limit_needs_loss: bool,
+    /// The delay-based increase assumes 1200-byte packets (off by default).
+    delay_packet_size_fix: bool,
 }
 
 impl SendSideBandwidthEstimator {
@@ -213,6 +222,7 @@ impl SendSideBandwidthEstimator {
             last_feedback: None,
             stale_loss_recovery: false,
             loss_limit_needs_loss: false,
+            delay_packet_size_fix: false,
         }
     }
 
@@ -491,7 +501,11 @@ impl SendSideBandwidthEstimator {
     pub fn reset(&mut self, init_bitrate: Bitrate) {
         let stale_loss_recovery = self.stale_loss_recovery;
         let loss_limit_needs_loss = self.loss_limit_needs_loss;
+        let delay_packet_size_fix = self.delay_packet_size_fix;
         *self = Self::new(init_bitrate);
+        self.delay_packet_size_fix = delay_packet_size_fix;
+        self.delay_controller
+            .set_packet_size_fix(delay_packet_size_fix);
         self.stale_loss_recovery = stale_loss_recovery;
         self.loss_limit_needs_loss = loss_limit_needs_loss;
         self.loss_controller

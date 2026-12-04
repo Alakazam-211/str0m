@@ -56,6 +56,7 @@ pub struct RtcConfig {
     pub(crate) twcc_report_every_loss: bool,
     pub(crate) bwe_stale_loss_recovery: bool,
     pub(crate) bwe_loss_limit_needs_loss: bool,
+    pub(crate) bwe_delay_packet_size_fix: bool,
     pub(crate) dtls_version: DtlsVersion,
     pub(crate) vp9_packetizer_mode: Vp9PacketizerMode,
     pub(crate) snap_enabled: bool,
@@ -742,6 +743,19 @@ impl RtcConfig {
         self
     }
 
+    /// With BWE on: the delay-based additive increase assumes packets of up to 1200 bytes (9600
+    /// bits), as intended. Off by default: the assumed packet is about 150 bits and the additive
+    /// step is always its 1000-bit floor.
+    pub fn set_bwe_delay_packet_size_fix(mut self, enabled: bool) -> Self {
+        self.bwe_delay_packet_size_fix = enabled;
+        self
+    }
+
+    /// Whether [`RtcConfig::set_bwe_delay_packet_size_fix`] is on.
+    pub fn bwe_delay_packet_size_fix(&self) -> bool {
+        self.bwe_delay_packet_size_fix
+    }
+
     /// Whether [`RtcConfig::set_bwe_loss_limit_needs_loss`] is on.
     pub fn bwe_loss_limit_needs_loss(&self) -> bool {
         self.bwe_loss_limit_needs_loss
@@ -909,6 +923,7 @@ impl Default for RtcConfig {
             twcc_report_every_loss: false,
             bwe_stale_loss_recovery: false,
             bwe_loss_limit_needs_loss: false,
+            bwe_delay_packet_size_fix: false,
             dtls_version: DtlsVersion::Dtls12,
             vp9_packetizer_mode: Vp9PacketizerMode::default(),
             snap_enabled: false,
