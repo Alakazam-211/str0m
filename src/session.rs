@@ -1280,6 +1280,7 @@ impl Session {
             is_padding,
             payload_size,
             verbatim_resend,
+            first_send,
         } = receipt;
 
         trace!(payload_size, is_padding, "Poll RTP: {:?}", header);
@@ -1310,6 +1311,9 @@ impl Session {
             };
             self.twcc_tx_register
                 .register_seq(packet_id, now, payload_size);
+            if !first_send {
+                self.twcc_tx_register.mark_last_not_first_send();
+            }
             if let Some(bwe) = self.bwe.as_mut() {
                 bwe.on_twcc_sent(payload_size.into(), now);
             }
@@ -1603,6 +1607,9 @@ pub struct PacketReceipt {
     /// The packet repeats an earlier transmission byte for byte (an in-band resend). It
     /// carries that transmission's transport-wide sequence number, so it takes no new one.
     pub verbatim_resend: bool,
+    /// The packet is media sent for the first time: not a resend (RTX or in-band) and not
+    /// padding (observation only: `Bwe::report_delivery`).
+    pub first_send: bool,
 }
 
 /// Find the PayloadParams for the given Pt, either when the Pt is the main Pt for the Codec or

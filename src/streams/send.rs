@@ -1017,6 +1017,7 @@ impl StreamTx {
             is_padding,
             payload_size: body_len,
             verbatim_resend: false,
+            first_send: pop_send_queue && !is_padding,
         })
     }
 
@@ -1044,6 +1045,7 @@ impl StreamTx {
             is_padding: false,
             payload_size,
             verbatim_resend: true,
+            first_send: false,
         })
     }
 
