@@ -822,6 +822,23 @@ impl LossController {
             .unwrap_or(self.max_bitrate)
     }
 
+    /// Diagnostics only: state, loss-limited estimate, recovery-window cap, acknowledged rate,
+    /// delay-based estimate, average reported loss, HOLD rate.
+    pub fn debug_text(&self) -> String {
+        format!(
+            "state {:?} loss_bw {} window_cap {} acked {} delay_bw {} avg_loss {:.4} inherent {:.4} hold_rate {} observations {}",
+            self.state,
+            self.current_estimate.loss_limited_bandwidth,
+            self.bandwidth_limit_in_current_window,
+            self.acknowledged_bitrate,
+            self.delay_based_estimate,
+            self.average_reported_loss_ratio(),
+            self.current_estimate.inherent_loss,
+            self.last_hold_info.rate,
+            self.num_observations,
+        )
+    }
+
     fn average_reported_loss_ratio(&self) -> f64 {
         let mut total = 0_f64;
         let mut lost = 0_f64;
