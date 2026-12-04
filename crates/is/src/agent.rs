@@ -188,7 +188,7 @@ const REMOTE_PEER_REFLEXIVE_TEMP_FOUNDATION: &str = "tmp_prflx";
 /// default, every 3s (`StunTiming::max_rto`).
 ///
 /// [1]: https://webrtc.googlesource.com/src/+/66c2e6ecd8/p2p/base/p2p_constants.h#83
-const RECENT_NOMINATION: Duration = Duration::from_secs(6);
+const RECENT_NOMINATION: Duration = Duration::from_secs(3);
 
 /// States the ICE connection can be in.
 ///
