@@ -1491,6 +1491,16 @@ impl Session {
         self.bwe.as_ref().map(|bwe| bwe.is_overusing())
     }
 
+    pub fn loss_debug(&self, now: Instant) -> Option<String> {
+        self.bwe.as_ref().map(|b| b.loss_debug(now))
+    }
+
+    pub fn set_diag_delay_only(&mut self, enabled: bool) {
+        if let Some(b) = self.bwe.as_mut() {
+            b.set_diag_delay_only(enabled);
+        }
+    }
+
     pub fn acked_recent_bitrate(&self) -> Option<Bitrate> {
         self.bwe.as_ref().and_then(|bwe| bwe.acked_recent_bitrate())
     }
