@@ -56,6 +56,11 @@ pub(crate) use probe::ProbeClusterConfig;
 const INITIAL_BITRATE_WINDOW: Duration = Duration::from_millis(500);
 const BITRATE_WINDOW: Duration = Duration::from_millis(150);
 const STARTUP_PHASE: Duration = Duration::from_secs(2);
+/// Loss-limited (decreasing) is evidence about the packets TWCC reported on. With no report
+/// for this long (nothing sent: no media and no probes), that evidence is stale: the loss
+/// controller forgets it and returns to delay-based, so probing (blocked while loss-limited) can
+/// find capacity again; the probes' own feedback then builds new loss evidence.
+const LOSS_EVIDENCE_STALE: Duration = Duration::from_secs(2);
 
 pub struct Bwe {
     bwe: SendSideBandwidthEstimator,
@@ -161,6 +166,8 @@ struct SendSideBandwidthEstimator {
     alr_detector: AlrDetector,
     link_capacity_estimator: LinkCapacityEstimator,
     last_updated_estimate: Option<Bitrate>,
+    /// When a TWCC report last covered sent packets (`update`).
+    last_feedback: Option<Instant>,
 }
 
 impl SendSideBandwidthEstimator {
@@ -186,6 +193,7 @@ impl SendSideBandwidthEstimator {
             alr_detector,
             link_capacity_estimator: LinkCapacityEstimator::new(),
             last_updated_estimate: None,
+            last_feedback: None,
         }
     }
 
@@ -210,6 +218,9 @@ impl SendSideBandwidthEstimator {
         let _ = self.started_at.get_or_insert(now);
 
         let send_records: Vec<_> = records.collect();
+        if !send_records.is_empty() {
+            self.last_feedback = Some(now);
+        }
 
         // Feed records to probe estimator for analysis and process any new probe results
         let mut latest_probe_result = None;
@@ -357,6 +368,13 @@ impl SendSideBandwidthEstimator {
         // Clean up expired probe cluster state
         self.probe_estimator.handle_timeout(now);
 
+        // Loss-limited with nothing reported for a while: the loss evidence is stale.
+        if self.loss_evidence_stale(now)
+            && self.loss_controller.loss_based_result().state == LossControllerState::Decreasing
+        {
+            self.loss_controller.forget_loss_state();
+        }
+
         // Feed the current estimate into subcontrollers, if it changed.
         self.propagate_estimate();
 
@@ -400,6 +418,12 @@ impl SendSideBandwidthEstimator {
             LossControllerState::Increasing => BandwidthLimitedCause::LossLimitedBweIncreasing,
             LossControllerState::Decreasing => BandwidthLimitedCause::LossLimitedBwe,
         }
+    }
+
+    /// No TWCC report has covered sent packets for [`LOSS_EVIDENCE_STALE`].
+    fn loss_evidence_stale(&self, now: Instant) -> bool {
+        self.last_feedback
+            .is_some_and(|t| now.saturating_duration_since(t) >= LOSS_EVIDENCE_STALE)
     }
 
     /// Get the latest estimate.
@@ -525,5 +549,69 @@ impl fmt::Display for BandwidthUsage {
             BandwidthUsage::Normal => write!(f, "normal"),
             BandwidthUsage::Underuse => write!(f, "underuse"),
         }
+    }
+}
+
+#[cfg(test)]
+mod idle_loss_limited_test {
+    use super::*;
+    use crate::rtp_::{TwccPacketId, TwccSendRecord};
+
+    #[test]
+    fn loss_limited_with_nothing_sent_probes_again() {
+        let start = Instant::now();
+        let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(1000));
+        let mut seq = 0_u64;
+        let mut now = start;
+        // 10 s of 40 packets of 1200 bytes every 100 ms (~3.8 Mbit/s), half of them lost
+        for _ in 0..100 {
+            let mut records = Vec::new();
+            for i in 0..40 {
+                let sent = now + Duration::from_micros(2_500 * i);
+                let recv = (i % 2 == 0).then(|| sent + Duration::from_millis(30));
+                records.push(TwccSendRecord::test_new(
+                    TwccPacketId::new(seq),
+                    sent,
+                    1200,
+                    now + Duration::from_millis(100),
+                    recv,
+                ));
+                seq += 1;
+            }
+            now += Duration::from_millis(100);
+            bwe.update(records.iter(), now);
+            let _ = bwe.handle_timeout(Bitrate::mbps(2), true, now);
+        }
+        assert_eq!(
+            bwe.loss_controller.loss_based_result().state,
+            LossControllerState::Decreasing
+        );
+        assert_eq!(
+            bwe.bandwidth_limited_cause(),
+            BandwidthLimitedCause::LossLimitedBwe
+        );
+        // Nothing sent from here: no reports. The loss evidence turns stale and a probe follows.
+        let quiet = now;
+        let mut probe_at = None;
+        while now < quiet + Duration::from_secs(10) {
+            now += Duration::from_millis(10);
+            if bwe.handle_timeout(Bitrate::mbps(2), true, now).is_some() {
+                probe_at = Some(now - quiet);
+                break;
+            }
+        }
+        let at = probe_at.expect("a probe after the loss evidence turned stale");
+        assert!(
+            at >= LOSS_EVIDENCE_STALE,
+            "probed at {at:?}, before the evidence was stale"
+        );
+        assert_eq!(
+            bwe.loss_controller.loss_based_result().state,
+            LossControllerState::DelayBased
+        );
+        assert_eq!(
+            bwe.bandwidth_limited_cause(),
+            BandwidthLimitedCause::DelayBasedLimited
+        );
     }
 }
