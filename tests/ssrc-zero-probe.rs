@@ -485,7 +485,7 @@ fn peers_every_loss(feedback: bool) -> (TestRtc, TestRtc) {
     let (mut l, mut r) = connect_l_r_with_rtc(l, r);
     l.set_forced_time_advance(Duration::from_micros(100));
     r.set_forced_time_advance(Duration::from_micros(100));
-    l.bwe().set_desired_bitrate(Bitrate::mbps(2));
+    l.bwe().set_bitrate(Bitrate::ZERO, Bitrate::mbps(2));
     if feedback {
         r.direct_api().enable_twcc_feedback();
     }
