@@ -49,6 +49,40 @@ pub fn connect_with_bwe(initial_bitrate: Bitrate, desired_bitrate: Bitrate) -> (
     (l, r)
 }
 
+/// As [`connect_with_bwe`], with the receiver's TWCC feedback reporting every loss
+/// (`RtcConfig::set_twcc_report_every_loss`) and the sender's stale loss recovery on.
+pub fn connect_with_bwe_every_loss(
+    initial_bitrate: Bitrate,
+    desired_bitrate: Bitrate,
+) -> (TestRtc, TestRtc) {
+    let start = Instant::now();
+
+    let rtc1 = Rtc::builder()
+        .set_rtp_mode(true)
+        .enable_bwe(Some(initial_bitrate))
+        .set_bwe_stale_loss_recovery(true)
+        .build(start);
+
+    let rtc2 = Rtc::builder()
+        .set_rtp_mode(true)
+        .set_twcc_report_every_loss(true)
+        .build(start);
+
+    let (mut l, mut r) = connect_l_r_with_rtc(rtc1, rtc2);
+
+    l.bwe().set_desired_bitrate(desired_bitrate);
+
+    l.set_forced_time_advance(Duration::from_micros(100));
+    r.set_forced_time_advance(Duration::from_micros(100));
+
+    let normalized_time = l.start + Duration::from_millis(100);
+
+    l.last = normalized_time;
+    r.last = normalized_time;
+
+    (l, r)
+}
+
 /// Extract the last BWE estimate from events.
 pub fn get_last_bwe_estimate(rtc: &TestRtc) -> Option<Bitrate> {
     rtc.events

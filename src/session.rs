@@ -181,10 +181,12 @@ impl Session {
         while *id > MAX_ID {
             id = (*id >> 1).into();
         }
+        let stale_loss_recovery = config.bwe_stale_loss_recovery;
         let (pacer, bwe) = if let Some(config) = &config.bwe_config {
             let rate = config.initial_bitrate;
             let pacer = PacerImpl::leaky_bucket(rate * 2.0);
-            let bwe = Bwe::new(rate);
+            let mut bwe = Bwe::new(rate);
+            bwe.set_stale_loss_recovery(stale_loss_recovery);
             (pacer, Some(bwe))
         } else {
             (PacerImpl::null(), None)
@@ -215,7 +217,11 @@ impl Session {
             last_nack: already_happened(),
             last_twcc: already_happened(),
             twcc: 0,
-            twcc_rx_register: TwccRecvRegister::new(100),
+            twcc_rx_register: {
+                let mut r = TwccRecvRegister::new(100);
+                r.set_report_every_loss(config.twcc_report_every_loss);
+                r
+            },
             twcc_tx_register: TwccSendRegister::new(1000),
             max_rx_seq_lookup: HashMap::default(),
             bwe,

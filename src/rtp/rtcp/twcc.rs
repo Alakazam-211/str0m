@@ -264,9 +264,14 @@ pub struct TwccRecvRegister {
     /// Data to calculate received loss.
     receive_window: ReceiveWindow,
 
-    /// The highest sequence number covered by a report so far. The next report starts right
-    /// after it, so packets lost between two reports are reported lost.
+    /// The highest sequence number covered by a report so far. With `report_every_loss` the
+    /// next report starts right after it, so packets lost between two reports are reported
+    /// lost.
     last_reported: Option<TwccSeq>,
+
+    /// Start each report right after the last reported sequence number (off by default:
+    /// `RtcConfig::set_twcc_report_every_loss`).
+    report_every_loss: bool,
 }
 
 /// A report starts right after the last reported sequence number only while the packets it would
@@ -293,7 +298,14 @@ impl TwccRecvRegister {
             generated_reports: 0,
             receive_window: ReceiveWindow::default(),
             last_reported: None,
+            report_every_loss: false,
         }
+    }
+
+    /// Start each report right after the last reported sequence number, so packets lost
+    /// between two reports are reported lost (off by default).
+    pub fn set_report_every_loss(&mut self, enabled: bool) {
+        self.report_every_loss = enabled;
     }
 
     /// Find the last sequence number, or `None` if the queue is empty.
@@ -368,7 +380,7 @@ impl TwccRecvRegister {
         // reports every sequence number from its base, received or not). A packet arriving
         // late, after it was reported lost, moved `report_from` back to itself and starts the
         // report there.
-        let base_seq = match self.last_reported {
+        let base_seq = match self.last_reported.filter(|_| self.report_every_loss) {
             Some(last)
                 if (*last).checked_add(1).is_some_and(|next| {
                     next < *first.seq && *first.seq - next <= MAX_MISSING_LEAD
@@ -1771,8 +1783,23 @@ mod test {
     }
 
     #[test]
+    fn edge_loss_not_reported_by_default() {
+        let mut reg = TwccRecvRegister::new(100);
+        let now = Instant::now();
+        reg.update_seq(1.into(), now);
+        reg.update_seq(2.into(), now + Duration::from_millis(5));
+        let _ = reg.build_report(1000).unwrap();
+        reg.update_seq(5.into(), now + Duration::from_millis(30));
+        let r2 = reg.build_report(1000).unwrap();
+        // as before the option: the report starts at its first received packet
+        assert_eq!(r2.base_seq, 5);
+        assert_eq!(statuses(&r2, 5), [(5, true)]);
+    }
+
+    #[test]
     fn first_report_starts_at_the_first_received_packet() {
         let mut reg = TwccRecvRegister::new(100);
+        reg.set_report_every_loss(true);
         let now = Instant::now();
         reg.update_seq(10.into(), now);
         reg.update_seq(12.into(), now + Duration::from_millis(5));
@@ -1784,6 +1811,7 @@ mod test {
     #[test]
     fn edge_loss_between_two_reports_is_reported_lost() {
         let mut reg = TwccRecvRegister::new(100);
+        reg.set_report_every_loss(true);
         let now = Instant::now();
         reg.update_seq(1.into(), now);
         reg.update_seq(2.into(), now + Duration::from_millis(5));
@@ -1808,6 +1836,7 @@ mod test {
             send.register_seq(TwccPacketId::new(i), now, 100);
         }
         let mut recv = TwccRecvRegister::new(100);
+        recv.set_report_every_loss(true);
         recv.update_seq(1.into(), now + Duration::from_millis(10));
         let r1 = recv.build_report(1000).unwrap();
         // 2 is late: reported lost at the edge of the second report
@@ -1838,6 +1867,7 @@ mod test {
     #[test]
     fn edge_loss_across_the_sequence_wrap() {
         let mut reg = TwccRecvRegister::new(100);
+        reg.set_report_every_loss(true);
         let now = Instant::now();
         let mut put = |reg: &mut TwccRecvRegister, s: u16, ms: u64| {
             let seq = reg.extend_seq(s).unwrap();
@@ -1861,6 +1891,7 @@ mod test {
     #[test]
     fn a_long_missing_run_starts_the_report_at_the_received_packet() {
         let mut reg = TwccRecvRegister::new(100);
+        reg.set_report_every_loss(true);
         let now = Instant::now();
         reg.update_seq(10.into(), now);
         let _ = reg.build_report(1000).unwrap();

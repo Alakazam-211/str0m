@@ -57,6 +57,8 @@ pub struct RtcConfig {
     pub(crate) sctp_max_message_size: u32,
     pub(crate) rtp_mode: bool,
     pub(crate) enable_raw_packets: bool,
+    pub(crate) twcc_report_every_loss: bool,
+    pub(crate) bwe_stale_loss_recovery: bool,
     pub(crate) dtls_version: DtlsVersion,
     pub(crate) vp9_packetizer_mode: Vp9PacketizerMode,
     pub(crate) snap_enabled: bool,
@@ -834,6 +836,35 @@ impl RtcConfig {
         self.rtp_mode
     }
 
+    /// TWCC feedback (when this side sends it) starts each report right after the last reported
+    /// sequence number, so a packet lost between two reports is reported lost, as the
+    /// transport-wide-cc draft has every status from the base reported. Off by default: each
+    /// report starts at its first received packet, as before, and a loss at the edge between two
+    /// reports is never reported.
+    pub fn set_twcc_report_every_loss(mut self, enabled: bool) -> Self {
+        self.twcc_report_every_loss = enabled;
+        self
+    }
+
+    /// Whether [`RtcConfig::set_twcc_report_every_loss`] is on.
+    pub fn twcc_report_every_loss(&self) -> bool {
+        self.twcc_report_every_loss
+    }
+
+    /// With BWE on: loss-limited (decreasing) evidence turns stale after 2 s without a TWCC
+    /// report covering sent packets, and the loss controller then returns to delay-based, so a
+    /// sender that went quiet while loss-limited (no media; probing is blocked while
+    /// loss-limited) probes again. Off by default: the loss state stays until new feedback.
+    pub fn set_bwe_stale_loss_recovery(mut self, enabled: bool) -> Self {
+        self.bwe_stale_loss_recovery = enabled;
+        self
+    }
+
+    /// Whether [`RtcConfig::set_bwe_stale_loss_recovery`] is on.
+    pub fn bwe_stale_loss_recovery(&self) -> bool {
+        self.bwe_stale_loss_recovery
+    }
+
     /// Enable the [`Event::RawPacket`][crate::Event::RawPacket] event.
     ///
     /// This clones data, and is therefore expensive.
@@ -1000,6 +1031,8 @@ impl Default for RtcConfig {
             sctp_max_message_size: crate::sctp::LOCAL_MAX_MESSAGE_SIZE,
             rtp_mode: false,
             enable_raw_packets: false,
+            twcc_report_every_loss: false,
+            bwe_stale_loss_recovery: false,
             dtls_version: DtlsVersion::Dtls12,
             vp9_packetizer_mode: Vp9PacketizerMode::default(),
             snap_enabled: false,
