@@ -82,6 +82,12 @@ impl<'a> Bwe<'a> {
         self.0.session.acked_recent_bitrate()
     }
 
+    /// Diagnostics only (not for production use): the loss controller's state and bounds, and
+    /// the age of the last reported loss, as text. Read only.
+    pub fn loss_debug(&self, now: std::time::Instant) -> Option<String> {
+        self.0.session.loss_debug(now)
+    }
+
     /// The rate this side sent packets with a transport-wide sequence number at over the 500 ms
     /// before `now`, with the sizes TWCC records (so it compares with
     /// [`Bwe::acked_bitrate`]). `None` without BWE or until 500 ms have passed since the

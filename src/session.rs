@@ -1331,6 +1331,10 @@ impl Session {
         snapshot.ingress_loss_fraction = self.twcc_rx_register.loss();
     }
 
+    pub fn loss_debug(&self, now: Instant) -> Option<String> {
+        self.bwe.as_ref().map(|b| b.loss_debug(now))
+    }
+
     pub fn acked_recent_bitrate(&self) -> Option<Bitrate> {
         self.bwe.as_ref().and_then(|bwe| bwe.acked_recent_bitrate())
     }
