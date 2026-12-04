@@ -5,7 +5,7 @@ use std::time::Duration;
 use netem::{Bitrate, NetemConfig};
 use str0m::RtcError;
 
-use crate::common::{BweTestContext, Step, connect_with_bwe};
+use crate::common::{BweTestContext, Step, connect_with_bwe, connect_with_bwe_every_loss};
 use crate::common::{init_crypto_default, init_log};
 
 // Test bitrate layers
@@ -89,6 +89,42 @@ pub fn bwe_cellular() -> Result<(), RtcError> {
     };
 
     let (mut l, mut r) = connect_with_bwe(LAYER_LOW, LAYER_MID);
+
+    let mut ctx = BweTestContext::new(&mut l, &mut r);
+
+    ctx.run_plan(&mut l, &mut r, &plan)?;
+
+    Ok(())
+}
+
+/// [`bwe_cellular`] with every loss reported (`set_twcc_report_every_loss`) and stale loss
+/// recovery on: the cellular burst losses now reach the sender, and step 4 ends at 711.913 kbit/s
+/// against the unchanged 750 kbit/s bar. A tracked expected failure.
+#[test]
+#[ignore = "https://github.com/Alakazam-211/sew/issues/43"]
+pub fn bwe_cellular_every_loss() -> Result<(), RtcError> {
+    init_log();
+    init_crypto_default();
+
+    let mut plan = RAMP_UP_SINGLE.to_vec();
+    plan[0] = Step::Conditions {
+        description: "Cellular conditions",
+        config: NetemConfig::cellular().seed(42),
+    };
+    plan[2] = Step::Run {
+        description: "Wait for mid",
+        duration: Duration::from_secs(60),
+    };
+    plan[5] = Step::Run {
+        description: "Wait for top",
+        duration: Duration::from_secs(30),
+    };
+    plan[6] = Step::Check {
+        description: "Check ramp toward top",
+        at_least: Bitrate::mbps(1),
+    };
+
+    let (mut l, mut r) = connect_with_bwe_every_loss(LAYER_LOW, LAYER_MID);
 
     let mut ctx = BweTestContext::new(&mut l, &mut r);
 

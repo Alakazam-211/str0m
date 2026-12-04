@@ -98,6 +98,12 @@ impl Bwe {
         self.bwe.reset(init_bitrate);
     }
 
+    /// Loss-limited evidence turns stale without feedback (`RtcConfig::
+    /// set_bwe_stale_loss_recovery`; off by default).
+    pub fn set_stale_loss_recovery(&mut self, enabled: bool) {
+        self.bwe.stale_loss_recovery = enabled;
+    }
+
     pub fn update<'t>(
         &mut self,
         records: impl Iterator<Item = &'t crate::rtp_::TwccSendRecord>,
@@ -168,6 +174,8 @@ struct SendSideBandwidthEstimator {
     last_updated_estimate: Option<Bitrate>,
     /// When a TWCC report last covered sent packets (`update`).
     last_feedback: Option<Instant>,
+    /// Loss-limited evidence turns stale without feedback (off by default).
+    stale_loss_recovery: bool,
 }
 
 impl SendSideBandwidthEstimator {
@@ -194,6 +202,7 @@ impl SendSideBandwidthEstimator {
             link_capacity_estimator: LinkCapacityEstimator::new(),
             last_updated_estimate: None,
             last_feedback: None,
+            stale_loss_recovery: false,
         }
     }
 
@@ -369,7 +378,8 @@ impl SendSideBandwidthEstimator {
         self.probe_estimator.handle_timeout(now);
 
         // Loss-limited with nothing reported for a while: the loss evidence is stale.
-        if self.loss_evidence_stale(now)
+        if self.stale_loss_recovery
+            && self.loss_evidence_stale(now)
             && self.loss_controller.loss_based_result().state == LossControllerState::Decreasing
         {
             self.loss_controller.forget_loss_state();
@@ -469,7 +479,9 @@ impl SendSideBandwidthEstimator {
     }
 
     pub fn reset(&mut self, init_bitrate: Bitrate) {
+        let stale_loss_recovery = self.stale_loss_recovery;
         *self = Self::new(init_bitrate);
+        self.stale_loss_recovery = stale_loss_recovery;
     }
 }
 
@@ -561,6 +573,7 @@ mod idle_loss_limited_test {
     fn loss_limited_with_nothing_sent_probes_again() {
         let start = Instant::now();
         let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(1000));
+        bwe.stale_loss_recovery = true;
         let mut seq = 0_u64;
         let mut now = start;
         // 10 s of 40 packets of 1200 bytes every 100 ms (~3.8 Mbit/s), half of them lost

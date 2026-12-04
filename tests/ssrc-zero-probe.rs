@@ -127,6 +127,41 @@ fn idle_capacity_collapse_and_recovery() -> Result<(), RtcError> {
     Ok(())
 }
 
+/// [`idle_capacity_collapse_and_recovery`] with every loss reported and stale loss recovery on.
+#[test]
+fn idle_capacity_collapse_and_recovery_every_loss() -> Result<(), RtcError> {
+    let (mut l, mut r) = peers_every_loss(true);
+    l.direct_api().declare_media("aud".into(), MediaKind::Audio);
+    r.direct_api().declare_media("aud".into(), MediaKind::Audio);
+    r.set_netem(
+        netem::NetemConfig::new()
+            .link(Bitrate::mbps(2), netem::DataSize::kbytes(10))
+            .seed(42),
+    );
+    run(&mut l, &mut r, Duration::from_secs(3))?;
+    assert_feedback_and_no_media(&l, &r);
+    l.events.clear();
+    r.set_netem(
+        netem::NetemConfig::new()
+            .link(Bitrate::kbps(10), netem::DataSize::kbytes(1))
+            .seed(42),
+    );
+    run(&mut l, &mut r, Duration::from_secs(15))?;
+    assert!(
+        probes(&l) < 2000,
+        "capacity collapse must not cause continuous probing"
+    );
+    l.events.clear();
+    r.set_netem(
+        netem::NetemConfig::new()
+            .link(Bitrate::mbps(2), netem::DataSize::kbytes(10))
+            .seed(42),
+    );
+    run(&mut l, &mut r, Duration::from_secs(20))?;
+    assert_feedback_and_no_media(&l, &r);
+    Ok(())
+}
+
 #[test]
 fn sdp_without_transport_sequence_extension_does_not_probe() -> Result<(), RtcError> {
     let (mut l, mut r) = peers(false);
@@ -406,6 +441,33 @@ fn peers(feedback: bool) -> (TestRtc, TestRtc) {
         .build(now);
     let r = Rtc::builder()
         .set_rtp_mode(true)
+        .enable_raw_packets(true)
+        .build(now);
+    let (mut l, mut r) = connect_l_r_with_rtc(l, r);
+    l.set_forced_time_advance(Duration::from_micros(100));
+    r.set_forced_time_advance(Duration::from_micros(100));
+    l.bwe().set_desired_bitrate(Bitrate::mbps(2));
+    if feedback {
+        r.direct_api().enable_twcc_feedback();
+    }
+    (l, r)
+}
+
+/// As [`peers`], with the receiver's TWCC feedback reporting every loss and the sender's stale
+/// loss recovery on.
+fn peers_every_loss(feedback: bool) -> (TestRtc, TestRtc) {
+    common::init_log();
+    init_crypto_default();
+    let now = Instant::now();
+    let l = Rtc::builder()
+        .set_rtp_mode(true)
+        .enable_raw_packets(true)
+        .enable_bwe(Some(Bitrate::kbps(300)))
+        .set_bwe_stale_loss_recovery(true)
+        .build(now);
+    let r = Rtc::builder()
+        .set_rtp_mode(true)
+        .set_twcc_report_every_loss(true)
         .enable_raw_packets(true)
         .build(now);
     let (mut l, mut r) = connect_l_r_with_rtc(l, r);
