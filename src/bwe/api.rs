@@ -132,6 +132,16 @@ impl<'a> Bwe<'a> {
     /// or until 500 ms of acknowledged packets have been seen.
     ///
     /// Read only: it does not change the estimate or anything else.
+    pub fn loss_debug(&self, now: std::time::Instant) -> Option<String> {
+        self.0.session.loss_debug(now)
+    }
+
+    /// Diagnostics only, never for release: the estimate ignores the loss controller.
+    pub fn set_diag_delay_only(&mut self, enabled: bool) {
+        self.0.session.set_diag_delay_only(enabled);
+    }
+
+    /// The acknowledged rate (diagnostics above, not for production use).
     pub fn acked_bitrate(&self) -> Option<Bitrate> {
         self.0.session.acked_recent_bitrate()
     }
