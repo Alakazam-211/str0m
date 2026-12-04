@@ -32,6 +32,9 @@ use super::time::{TimeDelta, Timestamp};
 /// * https://webrtc.googlesource.com/src/+/main/modules/congestion_controller/goog_cc/loss_based_bwe_v2.cc
 /// * https://webrtc.googlesource.com/src/+/main/modules/congestion_controller/goog_cc/loss_based_bwe_v2.h
 pub struct LossController {
+    /// With no loss reported in the observation window, the controller does not limit the
+    /// estimate: it stays delay-based and sets no HOLD (opt-in, off by default).
+    limit_needs_loss: bool,
     /// Configuration for the controller.
     config: Config,
 
@@ -120,6 +123,7 @@ impl LossController {
         let config = Config::default();
 
         let mut controller = LossController {
+            limit_needs_loss: false,
             state: LossControllerState::DelayBased,
             partial_observation: PartialObservation::new(),
             last_send_time_most_recent_observation: Timestamp::DistantFuture,
@@ -219,6 +223,11 @@ impl LossController {
         self.recovering_after_loss_timestamp = Timestamp::DistantPast;
         self.bandwidth_limit_in_current_window = Bitrate::MAX;
         self.set_state(LossControllerState::DelayBased);
+    }
+
+    /// With no loss reported in the observation window, do not limit the estimate (opt-in).
+    pub fn set_limit_needs_loss(&mut self, enabled: bool) {
+        self.limit_needs_loss = enabled;
     }
 
     /// Reset all observations.
@@ -353,6 +362,17 @@ impl LossController {
             self.current_estimate.loss_limited_bandwidth = best_candidate
                 .loss_limited_bandwidth
                 .max(instant_lower_bound);
+        }
+
+        // Opt-in: no loss reported in the window is no evidence for a loss limit. The
+        // controller stays delay-based (a delay-based dip copied into the loss-limited estimate
+        // would otherwise enter decrease, set a HOLD and pin the estimate below the delay-based
+        // one with no loss at all).
+        if self.limit_needs_loss && self.average_reported_loss_ratio() == 0.0 {
+            self.last_hold_info = HoldInfo::default();
+            self.set_state(LossControllerState::DelayBased);
+            self.current_estimate = best_candidate;
+            return;
         }
 
         // HOLD check (WebRTC lines 321-334): If in Decreasing state and HOLD timer active, cap at HOLD rate
@@ -1446,6 +1466,32 @@ mod test {
             bandwidth_estimate.is_some(),
             "Loss controller should return an estimate even in DelayBased state"
         );
+    }
+
+    #[test]
+    fn no_loss_no_limit_after_a_delay_dip() {
+        let mut lbc = LossController::new();
+        lbc.set_limit_needs_loss(true);
+        lbc.set_min_bitrate(Bitrate::from(50_000));
+        lbc.set_max_bitrate(Bitrate::from(1_000_000_000));
+        lbc.set_acknowledged_bitrate(Bitrate::from(500_000));
+        lbc.set_bandwidth_estimate(Bitrate::from(1_500_000));
+
+        let mut pkt_builder = PacketBuilder::new(Instant::now())
+            .with_loss(0.0)
+            .num_packets(26);
+        // no loss: a delay-based dip to 700 kbit/s, then the delay-based estimate recovers
+        for i in 0..40 {
+            let delay = if i == 20 { 700_000 } else { 1_500_000 };
+            let result = pkt_builder.build_packets();
+            lbc.update_bandwidth_estimate(&result, Bitrate::bps(delay));
+            pkt_builder = pkt_builder.forward_time(Duration::from_millis(250));
+            assert_eq!(
+                lbc.loss_based_result().state,
+                LossControllerState::DelayBased,
+                "update {i}"
+            );
+        }
     }
 
     #[test]
