@@ -93,8 +93,8 @@ impl<'a> Bwe<'a> {
     }
 
     /// Delivery as the last TWCC report gave it, over the very packets it newly covered: the
-    /// bytes of those it reported received against the bytes of all of them, with the sizes
-    /// TWCC records, and how many reports have been applied so far (to tell a new report).
+    /// bytes (and packets) of those it reported received against the bytes (and packets) of all
+    /// of them, with the sizes TWCC records, and how many reports have been applied so far (to tell a new report).
     /// `None` without BWE or before the first report that covered a packet.
     ///
     /// Read only: it does not change the estimate or anything else.
@@ -112,4 +112,8 @@ pub struct ReportDelivery {
     pub acked_bytes: u64,
     /// Bytes of all the covered packets (received or lost).
     pub sent_bytes: u64,
+    /// The covered packets the remote reported received.
+    pub acked_packets: u64,
+    /// All the covered packets (received or lost).
+    pub sent_packets: u64,
 }

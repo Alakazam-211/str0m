@@ -246,10 +246,12 @@ impl SendSideBandwidthEstimator {
         let mut count = 0;
         let mut lost = 0;
         let (mut acked_bytes, mut sent_bytes) = (0_u64, 0_u64);
+        let mut acked_count = 0_u64;
         for record in send_records.iter() {
             sent_bytes += record.size() as u64;
             if record.remote_recv_time().is_some() {
                 acked_bytes += record.size() as u64;
+                acked_count += 1;
             }
         }
         if !send_records.is_empty() {
@@ -258,6 +260,8 @@ impl SendSideBandwidthEstimator {
                 reports,
                 acked_bytes,
                 sent_bytes,
+                acked_packets: acked_count,
+                sent_packets: send_records.len() as u64,
             });
         }
         for record in send_records.iter() {
@@ -592,6 +596,8 @@ mod report_delivery_test {
                 reports: 1,
                 acked_bytes: 200 + 300 + 500,
                 sent_bytes: 200 + 300 + 400 + 500,
+                acked_packets: 3,
+                sent_packets: 4,
             })
         );
     }

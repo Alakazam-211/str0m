@@ -62,8 +62,8 @@ str0m's licence and credits are unchanged. Each line names the fork commit.
   NACK policy applies as before. `StreamTx::priority_over_cap` and `priority_over_cap_log`
   observe how often that sent a resend over the cap. Without the flag nothing changes.
 - `Bwe::report_delivery`: a read-only accessor for delivery over the packets the last TWCC report
-  newly covered: the bytes of those reported received against the bytes of all of them, with the
-  sizes TWCC records, and a report count. Observation only; the estimator does not read it.
+  newly covered: the bytes and packets of those reported received against the bytes and packets
+  of all of them, with the sizes TWCC records, and a report count. Observation only; the estimator does not read it.
 
 It also carries one upstream contributor's commit ahead of its release: `7a925e9c`, NACK
 retransmission without RTX via in-band resend on the main SSRC, by Jury Jaraševič
