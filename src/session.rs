@@ -1214,6 +1214,11 @@ impl Session {
                 bwe.on_twcc_sent(payload_size.into(), now);
             }
         }
+        if twcc_enabled && verbatim_resend {
+            if let Some(seq) = header.ext_vals.transport_cc {
+                self.twcc_tx_register.mark_resent_inband(seq);
+            }
+        }
 
         // Update BWE subsystem
         if let Some(bwe) = self.bwe.as_mut() {
