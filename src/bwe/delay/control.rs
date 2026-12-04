@@ -42,6 +42,11 @@ pub struct DelayController {
     next_timeout: Instant,
     /// The last time we ingested a TWCC report.
     last_twcc_report: Instant,
+
+    /// `handle_timeout` updates the estimate only once `next_timeout` is due (opt-in): every
+    /// wake otherwise applies an increase step, and the steps' 1000-bit floor then grows the
+    /// estimate with how often the session wakes, not with time.
+    honour_update_interval: bool,
 }
 
 /// Whether `packets` took noticeably longer to arrive than to be sent (the path, not the sender,
@@ -102,6 +107,7 @@ impl DelayController {
             max_rtt_history: VecDeque::default(),
             next_timeout: already_happened(),
             last_twcc_report: already_happened(),
+            honour_update_interval: false,
         }
     }
 
@@ -174,7 +180,15 @@ impl DelayController {
         self.next_timeout
     }
 
+    /// `handle_timeout` updates the estimate only once its update interval is due (opt-in).
+    pub fn set_honour_update_interval(&mut self, enabled: bool) {
+        self.honour_update_interval = enabled;
+    }
+
     pub fn handle_timeout(&mut self, acked_bitrate: Option<Bitrate>, now: Instant) {
+        if self.honour_update_interval && now < self.next_timeout {
+            return;
+        }
         if !self.trendline_hypothesis_valid(now) {
             // We haven't received a TWCC report in a while. The trendline hypothesis can
             // no longer be considered valid. We need another TWCC report before we can update
@@ -349,5 +363,40 @@ mod test {
         let p = packets(&[0, 1, 2], &[0, 18_000, 36_000]);
         assert!(!link_limited(p.iter()));
         assert!(delivered_rate(p.iter()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod update_interval_test {
+    use super::*;
+
+    fn wakes(honour: bool) -> (Bitrate, Bitrate, Bitrate) {
+        let start = Instant::now();
+        let mut dc = DelayController::new(Bitrate::kbps(500));
+        dc.set_honour_update_interval(honour);
+        // a report: the hypothesis is valid and the next update is due in UPDATE_INTERVAL
+        dc.update(&[], Some(Bitrate::kbps(500)), None, start);
+        let after_report = dc.last_estimate().unwrap();
+        // ten wakes inside the interval
+        for ms in 1..=10 {
+            dc.handle_timeout(
+                Some(Bitrate::kbps(500)),
+                start + Duration::from_millis(2 * ms),
+            );
+        }
+        let inside = dc.last_estimate().unwrap();
+        dc.handle_timeout(Some(Bitrate::kbps(500)), start + UPDATE_INTERVAL);
+        (after_report, inside, dc.last_estimate().unwrap())
+    }
+
+    #[test]
+    fn wakes_inside_one_update_interval_make_one_update() {
+        let (report, inside, due) = wakes(true);
+        assert_eq!(inside, report, "no update inside the interval");
+        assert!(due > inside, "one update once it is due");
+
+        // without the option every wake applies an increase step
+        let (report, inside, _) = wakes(false);
+        assert!(inside > report);
     }
 }

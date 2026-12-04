@@ -57,6 +57,7 @@ pub struct RtcConfig {
     pub(crate) bwe_stale_loss_recovery: bool,
     pub(crate) bwe_loss_limit_needs_loss: bool,
     pub(crate) bwe_delay_packet_size_fix: bool,
+    pub(crate) bwe_delay_update_interval: bool,
     pub(crate) dtls_version: DtlsVersion,
     pub(crate) vp9_packetizer_mode: Vp9PacketizerMode,
     pub(crate) snap_enabled: bool,
@@ -751,6 +752,19 @@ impl RtcConfig {
         self
     }
 
+    /// With BWE on: the delay controller updates its estimate at most once per update interval
+    /// (25 ms) on timeouts. Off by default: every wake of the session applies an increase step,
+    /// and the steps' 1000-bit floor then grows the estimate with how often the session wakes.
+    pub fn set_bwe_delay_update_interval(mut self, enabled: bool) -> Self {
+        self.bwe_delay_update_interval = enabled;
+        self
+    }
+
+    /// Whether [`RtcConfig::set_bwe_delay_update_interval`] is on.
+    pub fn bwe_delay_update_interval(&self) -> bool {
+        self.bwe_delay_update_interval
+    }
+
     /// Whether [`RtcConfig::set_bwe_delay_packet_size_fix`] is on.
     pub fn bwe_delay_packet_size_fix(&self) -> bool {
         self.bwe_delay_packet_size_fix
@@ -924,6 +938,7 @@ impl Default for RtcConfig {
             bwe_stale_loss_recovery: false,
             bwe_loss_limit_needs_loss: false,
             bwe_delay_packet_size_fix: false,
+            bwe_delay_update_interval: false,
             dtls_version: DtlsVersion::Dtls12,
             vp9_packetizer_mode: Vp9PacketizerMode::default(),
             snap_enabled: false,

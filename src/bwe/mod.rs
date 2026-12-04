@@ -111,6 +111,15 @@ impl Bwe {
         self.bwe.delay_controller.set_packet_size_fix(enabled);
     }
 
+    /// The delay controller updates its estimate at most once per update interval
+    /// (`RtcConfig::set_bwe_delay_update_interval`; off by default).
+    pub fn set_delay_update_interval(&mut self, enabled: bool) {
+        self.bwe.delay_update_interval = enabled;
+        self.bwe
+            .delay_controller
+            .set_honour_update_interval(enabled);
+    }
+
     /// No loss limit without reported loss (`RtcConfig::set_bwe_loss_limit_needs_loss`; off by
     /// default).
     pub fn set_loss_limit_needs_loss(&mut self, enabled: bool) {
@@ -194,6 +203,8 @@ struct SendSideBandwidthEstimator {
     loss_limit_needs_loss: bool,
     /// The delay-based increase assumes 1200-byte packets (off by default).
     delay_packet_size_fix: bool,
+    /// The delay controller honours its update interval (off by default).
+    delay_update_interval: bool,
 }
 
 impl SendSideBandwidthEstimator {
@@ -223,6 +234,7 @@ impl SendSideBandwidthEstimator {
             stale_loss_recovery: false,
             loss_limit_needs_loss: false,
             delay_packet_size_fix: false,
+            delay_update_interval: false,
         }
     }
 
@@ -502,7 +514,11 @@ impl SendSideBandwidthEstimator {
         let stale_loss_recovery = self.stale_loss_recovery;
         let loss_limit_needs_loss = self.loss_limit_needs_loss;
         let delay_packet_size_fix = self.delay_packet_size_fix;
+        let delay_update_interval = self.delay_update_interval;
         *self = Self::new(init_bitrate);
+        self.delay_update_interval = delay_update_interval;
+        self.delay_controller
+            .set_honour_update_interval(delay_update_interval);
         self.delay_packet_size_fix = delay_packet_size_fix;
         self.delay_controller
             .set_packet_size_fix(delay_packet_size_fix);
