@@ -1188,6 +1188,10 @@ pub struct TwccSendRecord {
     /// A report had this packet lost before a later one had it received (a late packet);
     /// observation only.
     late: bool,
+
+    /// The packet was resent in-band with its transport-wide sequence number (after a NACK, so
+    /// its first transmission is taken as lost); observation only.
+    resent_inband: bool,
 }
 
 impl TwccSendRecord {
@@ -1214,6 +1218,11 @@ impl TwccSendRecord {
     /// A report had this packet lost before a later one had it received.
     pub fn late(&self) -> bool {
         self.late
+    }
+
+    /// The packet was resent in-band with its transport-wide sequence number.
+    pub fn resent_inband(&self) -> bool {
+        self.resent_inband
     }
 
     /// The time we received this TWCC record. [`None`] if no feedback has been received yet.
@@ -1261,6 +1270,7 @@ impl TwccSendRecord {
             }),
             first_send: true,
             late: false,
+            resent_inband: false,
         }
     }
 }
@@ -1300,9 +1310,18 @@ impl TwccSendRegister {
             recv_report: None,
             first_send: true,
             late: false,
+            resent_inband: false,
         });
         while self.queue.len() > self.keep {
             self.queue.pop_front();
+        }
+    }
+
+    /// Marks the packet with this (16-bit) transport-wide sequence number, among the recent ones,
+    /// as resent in-band; observation only (`Bwe::report_delivery`).
+    pub fn mark_resent_inband(&mut self, seq: u16) {
+        if let Some(r) = self.queue.iter_mut().rev().find(|r| *r.seq() as u16 == seq) {
+            r.resent_inband = true;
         }
     }
 

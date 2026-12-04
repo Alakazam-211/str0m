@@ -361,7 +361,9 @@ impl SendSideBandwidthEstimator {
             }
             if record.first_send() {
                 first_sent += u64::from(!counted);
-                first_acked += u64::from(received);
+                // A packet resent in-band was NACKed: its first transmission is taken as lost,
+                // as a report can't tell which copy arrived.
+                first_acked += u64::from(received && !record.resent_inband());
             }
         }
         if !send_records.is_empty() {
@@ -854,6 +856,32 @@ mod report_delivery_test {
         }
         // 1..=4 each counted sent once and received once; 2 was reported lost, then received
         assert_eq!((acked, sent), (4, 4));
+    }
+
+    #[test]
+    fn report_delivery_counts_a_packet_resent_in_band_lost() {
+        let now = Instant::now();
+        let mut send = TwccSendRegister::new(100);
+        for i in 0..5_u64 {
+            send.register_seq(TwccPacketId::new(i), now, 100);
+        }
+        // 2 was NACKed and resent in-band (same transport-wide sequence number)
+        send.mark_resent_inband(2);
+        let mut recv = TwccRecvRegister::new(100);
+        let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(1000));
+        let (mut acked, mut sent) = (0, 0);
+        let ms = Duration::from_millis;
+        for (seq, at) in [(1_u64, 10), (3, 20), (2, 25), (4, 30)] {
+            recv.update_seq(seq.into(), now + ms(at));
+            let twcc = recv.build_report(1000).unwrap();
+            if let Some(records) = send.apply_report(twcc, now + ms(at + 20)) {
+                bwe.update(records, now + ms(at + 20));
+                let d = bwe.report_delivery.unwrap();
+                acked += d.first_acked_packets;
+                sent += d.first_sent_packets;
+            }
+        }
+        assert_eq!((acked, sent), (3, 4));
     }
 
     #[test]
