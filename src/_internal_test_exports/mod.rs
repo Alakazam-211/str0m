@@ -83,6 +83,6 @@ impl TestSrtp {
 
     /// Encrypt a supplied (compound) RTCP packet, including deliberately malformed reports.
     pub fn protect_rtcp(&mut self, buf: &[u8]) -> Vec<u8> {
-        self.0.protect_rtcp(buf)
+        self.0.protect_rtcp(buf, Vec::new())
     }
 }
