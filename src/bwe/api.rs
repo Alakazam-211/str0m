@@ -116,4 +116,10 @@ pub struct ReportDelivery {
     pub acked_packets: u64,
     /// All the covered packets (received or lost).
     pub sent_packets: u64,
+    /// The covered packets that were media sent for the first time (not a resend on RTX, not
+    /// padding) and reported received. An in-band resend keeps its original's transport-wide
+    /// sequence number, so a lost packet repaired that way before the report reads received.
+    pub first_acked_packets: u64,
+    /// The covered packets that were media sent for the first time.
+    pub first_sent_packets: u64,
 }

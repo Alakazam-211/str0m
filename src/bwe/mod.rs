@@ -247,11 +247,17 @@ impl SendSideBandwidthEstimator {
         let mut lost = 0;
         let (mut acked_bytes, mut sent_bytes) = (0_u64, 0_u64);
         let mut acked_count = 0_u64;
+        let (mut first_acked, mut first_sent) = (0_u64, 0_u64);
         for record in send_records.iter() {
             sent_bytes += record.size() as u64;
-            if record.remote_recv_time().is_some() {
+            let received = record.remote_recv_time().is_some();
+            if received {
                 acked_bytes += record.size() as u64;
                 acked_count += 1;
+            }
+            if record.first_send() {
+                first_sent += 1;
+                first_acked += u64::from(received);
             }
         }
         if !send_records.is_empty() {
@@ -262,6 +268,8 @@ impl SendSideBandwidthEstimator {
                 sent_bytes,
                 acked_packets: acked_count,
                 sent_packets: send_records.len() as u64,
+                first_acked_packets: first_acked,
+                first_sent_packets: first_sent,
             });
         }
         for record in send_records.iter() {
@@ -583,6 +591,10 @@ mod report_delivery_test {
         let mut reg = TwccSendRegister::new(25);
         for i in 0..6_u64 {
             reg.register_seq(TwccPacketId::new(i), now, 100 * (i as usize + 1));
+            if i == 2 {
+                // seq 2 is a resend (or padding)
+                reg.mark_last_not_first_send();
+            }
         }
         let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(1000));
         assert_eq!(bwe.report_delivery, None);
@@ -598,6 +610,9 @@ mod report_delivery_test {
                 sent_bytes: 200 + 300 + 400 + 500,
                 acked_packets: 3,
                 sent_packets: 4,
+                // first sends: 1, 3 and 4; 3 was not received
+                first_acked_packets: 2,
+                first_sent_packets: 3,
             })
         );
     }

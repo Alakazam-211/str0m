@@ -1114,6 +1114,9 @@ pub struct TwccSendRecord {
     size: u16,
 
     recv_report: Option<TwccRecvReport>,
+
+    /// Media sent for the first time (not a resend, not padding); observation only.
+    first_send: bool,
 }
 
 impl TwccSendRecord {
@@ -1130,6 +1133,11 @@ impl TwccSendRecord {
     /// The time we sent the packet.
     pub fn local_send_time(&self) -> Instant {
         self.local_send_time
+    }
+
+    /// Media sent for the first time: not a resend, not padding.
+    pub fn first_send(&self) -> bool {
+        self.first_send
     }
 
     /// The time we received this TWCC record. [`None`] if no feedback has been received yet.
@@ -1175,6 +1183,7 @@ impl TwccSendRecord {
                 remote_recv_time,
                 apply_report_counter: 0,
             }),
+            first_send: true,
         }
     }
 }
@@ -1212,9 +1221,18 @@ impl TwccSendRegister {
             size: size as u16,
             // The recv report, derived from TWCC feedback later.
             recv_report: None,
+            first_send: true,
         });
         while self.queue.len() > self.keep {
             self.queue.pop_front();
+        }
+    }
+
+    /// Marks the packet registered last as not a first send of media (a resend or padding);
+    /// observation only (`Bwe::report_delivery`).
+    pub fn mark_last_not_first_send(&mut self) {
+        if let Some(r) = self.queue.back_mut() {
+            r.first_send = false;
         }
     }
 
