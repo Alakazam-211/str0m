@@ -124,4 +124,25 @@ impl<'a> Bwe<'a> {
     pub fn sent_bitrate(&self, now: std::time::Instant) -> Option<Bitrate> {
         self.0.session.sent_recent_bitrate(now)
     }
+
+    /// Delivery as the last TWCC report gave it, over the very packets it newly covered: the
+    /// bytes of those it reported received against the bytes of all of them, with the sizes
+    /// TWCC records, and how many reports have been applied so far (to tell a new report).
+    /// `None` without BWE or before the first report that covered a packet.
+    ///
+    /// Read only: it does not change the estimate or anything else.
+    pub fn report_delivery(&self) -> Option<ReportDelivery> {
+        self.0.session.report_delivery()
+    }
+}
+
+/// Delivery over the packets one TWCC report newly covered ([`Bwe::report_delivery`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportDelivery {
+    /// Reports applied so far that covered at least one packet; changes with each new one.
+    pub reports: u64,
+    /// Bytes of the covered packets the remote reported received.
+    pub acked_bytes: u64,
+    /// Bytes of all the covered packets (received or lost).
+    pub sent_bytes: u64,
 }

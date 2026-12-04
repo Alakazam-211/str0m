@@ -119,6 +119,11 @@ impl Bwe {
         self.bwe.acked_recent.bitrate()
     }
 
+    /// Delivery over the packets the last TWCC report newly covered (observation only).
+    pub fn report_delivery(&self) -> Option<api::ReportDelivery> {
+        self.bwe.report_delivery
+    }
+
     /// One packet sent with a transport-wide sequence number (observation only).
     pub fn on_twcc_sent(&mut self, size: DataSize, now: Instant) {
         self.bwe.sent_recent.push(now, size);
@@ -165,6 +170,8 @@ struct SendSideBandwidthEstimator {
     acked_recent: AckedRecent,
     /// The sent rate over the last 500 ms with the same sizes, for the application only.
     sent_recent: SentRecent,
+    /// Delivery over the packets the last TWCC report newly covered, for the application only.
+    report_delivery: Option<api::ReportDelivery>,
     probe_control: ProbeControl,
     probe_estimator: ProbeEstimator,
     // First nonempty transport feedback; starts loss estimation and enables ALR probing.
@@ -259,6 +266,7 @@ impl SendSideBandwidthEstimator {
             acked_bitrate_estimator: RobustThroughputEstimator::default(),
             acked_recent: AckedRecent::default(),
             sent_recent: SentRecent::default(),
+            report_delivery: None,
             probe_control: ProbeControl::new(),
             probe_estimator: ProbeEstimator::new(),
             started_at: None,
@@ -318,6 +326,21 @@ impl SendSideBandwidthEstimator {
 
         let mut count = 0;
         let mut lost = 0;
+        let (mut acked_bytes, mut sent_bytes) = (0_u64, 0_u64);
+        for record in send_records.iter() {
+            sent_bytes += record.size() as u64;
+            if record.remote_recv_time().is_some() {
+                acked_bytes += record.size() as u64;
+            }
+        }
+        if !send_records.is_empty() {
+            let reports = self.report_delivery.map_or(0, |d| d.reports) + 1;
+            self.report_delivery = Some(api::ReportDelivery {
+                reports,
+                acked_bytes,
+                sent_bytes,
+            });
+        }
         for record in send_records.iter() {
             count += 1;
             let Ok(acked_packet) = (*record).try_into() else {
@@ -746,5 +769,51 @@ mod test {
         bwe.set_bitrate(Bitrate::ZERO, Bitrate::mbps(1));
         assert_eq!(bwe.minimum_bitrate(), Bitrate::ZERO);
         assert_eq!(bwe.desired_bitrate, Bitrate::mbps(1));
+    }
+}
+
+#[cfg(test)]
+mod report_delivery_test {
+    use super::*;
+    use crate::rtp_::{Twcc, TwccPacketId, TwccSendRegister};
+
+    #[test]
+    fn report_delivery_counts_the_packets_a_report_covers() {
+        // base seq 1, four statuses: 1 and 2 received, 3 not received, 4 received
+        let buf = [
+            0, 0, 0, 1, // sender ssrc
+            0, 0, 0, 2, // media ssrc
+            0, 1, // base seq
+            0, 4, // status count
+            0, 0, 0, // reference time
+            0, // feedback count
+            0x20, 0x00, // run of 0 small delta
+            0x20, 0x01, // run of 1 small delta
+            0x00, 0x00, // run of 0 not received
+            0x20, 0x00, // run of 0 small delta
+            0xe1, 0x00, // 2-bit vector: large, not received, small, 4 x not received
+            0x04, // small delta 1ms
+            0x01, 0x90, // large delta 100ms
+            0x08, // small delta 2ms
+        ];
+        let now = Instant::now();
+        let mut reg = TwccSendRegister::new(25);
+        for i in 0..6_u64 {
+            reg.register_seq(TwccPacketId::new(i), now, 100 * (i as usize + 1));
+        }
+        let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(1000));
+        assert_eq!(bwe.report_delivery, None);
+        let twcc = Twcc::try_from(&buf[..]).unwrap();
+        let records = reg.apply_report(twcc, now).expect("a report");
+        bwe.update(records, now);
+        // the report covers seqs 1..=4 (200, 300, 400 and 500 bytes); 3 was not received
+        assert_eq!(
+            bwe.report_delivery,
+            Some(api::ReportDelivery {
+                reports: 1,
+                acked_bytes: 200 + 300 + 500,
+                sent_bytes: 200 + 300 + 400 + 500,
+            })
+        );
     }
 }
