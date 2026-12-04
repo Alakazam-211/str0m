@@ -128,6 +128,24 @@ impl Bwe {
         self.bwe.last_estimate()
     }
 
+    /// Diagnostics only: the loss controller's state and bounds, the age of the last reported
+    /// loss.
+    pub fn loss_debug(&self, now: Instant) -> String {
+        format!(
+            "{} last_loss_age_ms {} estimate {:?}",
+            self.bwe.loss_controller.debug_text(),
+            self.bwe
+                .last_loss_at
+                .map_or(-1, |t| now.saturating_duration_since(t).as_millis() as i64),
+            self.bwe.last_estimate()
+        )
+    }
+
+    /// Diagnostics only (never for release): ignore the loss controller.
+    pub fn set_diag_delay_only(&mut self, enabled: bool) {
+        self.bwe.diag_delay_only = enabled;
+    }
+
     /// The rate the remote received the acknowledged packets at over the last 500 ms of its
     /// receive time (observation only).
     pub fn acked_recent_bitrate(&self) -> Option<Bitrate> {
@@ -202,6 +220,10 @@ struct SendSideBandwidthEstimator {
     last_feedback: Option<Instant>,
     /// Loss-limited evidence turns stale without feedback (off by default).
     stale_loss_recovery: bool,
+    /// Diagnostics: when a TWCC report last had a lost packet.
+    last_loss_at: Option<Instant>,
+    /// Diagnostics only, never for release: the estimate ignores the loss controller.
+    diag_delay_only: bool,
 }
 
 #[derive(Default)]
@@ -299,6 +321,8 @@ impl SendSideBandwidthEstimator {
             last_updated_estimate: None,
             last_feedback: None,
             stale_loss_recovery: false,
+            last_loss_at: None,
+            diag_delay_only: false,
         }
     }
 
@@ -396,6 +420,7 @@ impl SendSideBandwidthEstimator {
             count += 1;
             let Ok(acked_packet) = (*record).try_into() else {
                 lost += 1;
+                self.last_loss_at = Some(now);
                 continue;
             };
             acked_packets.push(acked_packet);
@@ -559,6 +584,9 @@ impl SendSideBandwidthEstimator {
         if self.delay_controller.is_overusing() {
             return BandwidthLimitedCause::DelayBasedLimitedDelayIncreased;
         }
+        if self.diag_delay_only {
+            return BandwidthLimitedCause::DelayBasedLimited;
+        }
 
         match self.loss_controller.loss_based_result().state {
             LossControllerState::DelayBased => BandwidthLimitedCause::DelayBasedLimited,
@@ -621,6 +649,9 @@ impl SendSideBandwidthEstimator {
         }
 
         let delay_estimate = self.delay_controller.last_estimate();
+        if self.diag_delay_only {
+            return delay_estimate;
+        }
 
         let loss_result = self.loss_controller.loss_based_result();
 
@@ -662,7 +693,9 @@ impl SendSideBandwidthEstimator {
 
     pub fn reset(&mut self, init_bitrate: Bitrate) {
         let stale_loss_recovery = self.stale_loss_recovery;
+        let diag_delay_only = self.diag_delay_only;
         *self = Self::new(init_bitrate);
+        self.diag_delay_only = diag_delay_only;
         self.stale_loss_recovery = stale_loss_recovery;
     }
 }
