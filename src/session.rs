@@ -1325,6 +1325,10 @@ impl Session {
         snapshot.ingress_loss_fraction = self.twcc_rx_register.loss();
     }
 
+    pub fn report_delivery(&self) -> Option<crate::bwe::ReportDelivery> {
+        self.bwe.as_ref().and_then(|bwe| bwe.report_delivery())
+    }
+
     pub fn acked_recent_bitrate(&self) -> Option<Bitrate> {
         self.bwe.as_ref().and_then(|bwe| bwe.acked_recent_bitrate())
     }
