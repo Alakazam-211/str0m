@@ -1450,6 +1450,10 @@ impl Session {
         self.bwe.as_ref().and_then(|bwe| bwe.report_delivery())
     }
 
+    pub fn diag_report_delays(&self) -> Option<(Duration, Duration, Duration)> {
+        self.bwe.as_ref().and_then(|b| b.diag_report_delays())
+    }
+
     pub fn loss_debug(&self, now: Instant) -> Option<String> {
         self.bwe.as_ref().map(|b| b.loss_debug(now))
     }
