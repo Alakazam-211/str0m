@@ -1288,6 +1288,16 @@ pub struct TwccRecvReport {
 }
 
 impl TwccSendRegister {
+    /// Diagnostics only: the age at `now` of the oldest first-sent packet sent in the last 2 s
+    /// that no TWCC report has covered yet.
+    pub fn diag_uncovered_age(&self, now: Instant) -> Option<Duration> {
+        self.queue
+            .iter()
+            .filter(|r| now.saturating_duration_since(r.local_send_time()) <= Duration::from_secs(2))
+            .find(|r| r.first_send() && r.recv_report.is_none())
+            .map(|r| now.saturating_duration_since(r.local_send_time()))
+    }
+
     pub fn new(keep: usize) -> Self {
         TwccSendRegister {
             keep,

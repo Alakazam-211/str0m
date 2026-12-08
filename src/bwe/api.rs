@@ -132,6 +132,12 @@ impl<'a> Bwe<'a> {
     /// or until 500 ms of acknowledged packets have been seen.
     ///
     /// Read only: it does not change the estimate or anything else.
+    /// Diagnostics only: the age of the oldest first-sent packet of the last 2 s not yet covered
+    /// by a TWCC report.
+    pub fn diag_uncovered_age(&self, now: std::time::Instant) -> Option<Duration> {
+        self.0.session.diag_uncovered_age(now)
+    }
+
     /// Diagnostics only: the last report's lowest, median and newest-packet queue delay.
     pub fn diag_report_delays(&self) -> Option<(Duration, Duration, Duration)> {
         self.0.session.diag_report_delays()
