@@ -57,6 +57,9 @@ const MAX_PENDING_RRTRS: usize = 300;
 /// than it sends between polls only frees the rest.
 const RECYCLED_MAX: usize = 32;
 
+/// How many `resend_priority` transmissions wait for their TWCC report.
+const PRIORITY_TWCC_LEN: usize = 4096;
+
 /// Maximum number of DLRR items to include in a single ExtendedReport.
 const MAX_DLRR_PER_REPORT: usize = 50;
 
@@ -99,6 +102,9 @@ pub(crate) struct Session {
     twcc: u64,
     twcc_rx_register: TwccRecvRegister,
     twcc_tx_register: TwccSendRegister,
+    /// Transport-wide sequence numbers of `resend_priority` transmissions: (twcc, stream,
+    /// the priority packet), until a TWCC report covers them.
+    priority_twcc: VecDeque<(u64, Ssrc, SeqNo)>,
     max_rx_seq_lookup: HashMap<Ssrc, SeqNoWindow>,
 
     bwe: Option<Bwe>,
@@ -223,6 +229,7 @@ impl Session {
                 r
             },
             twcc_tx_register: TwccSendRegister::new(1000),
+            priority_twcc: VecDeque::new(),
             max_rx_seq_lookup: HashMap::default(),
             bwe,
             bwe_last_event: None,
@@ -963,8 +970,26 @@ impl Session {
                 trace!("Handle TWCC: {:?}", twcc);
                 let maybe_records = self.twcc_tx_register.apply_report(twcc, now);
 
-                if let (Some(maybe_records), Some(bwe)) = (maybe_records, &mut self.bwe) {
-                    bwe.update(maybe_records, now);
+                if let Some(records) = maybe_records {
+                    let records: Vec<_> = records.collect();
+                    // Acknowledged `resend_priority` packets (`StreamTx::priority_pending`).
+                    if !self.priority_twcc.is_empty() {
+                        for r in records.iter().filter(|r| r.remote_recv_time().is_some()) {
+                            let seq = *r.seq();
+                            while let Some(i) =
+                                self.priority_twcc.iter().position(|(t, _, _)| *t == seq)
+                            {
+                                if let Some((_, ssrc, p)) = self.priority_twcc.remove(i) {
+                                    if let Some(s) = self.streams.stream_tx(&ssrc) {
+                                        s.mark_priority_acked(p);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(bwe) = &mut self.bwe {
+                        bwe.update(records.into_iter(), now);
+                    }
                 }
                 need_configure_pacer = true;
 
@@ -1278,6 +1303,7 @@ impl Session {
         let twcc_enabled = exts.id_of(Extension::TransportSequenceNumber).is_some();
         let twcc = twcc_enabled.then_some(&mut self.twcc);
 
+        let stream_ssrc = stream.ssrc();
         let receipt = stream.poll_packet(now, exts, twcc, params, buf)?;
 
         let PacketReceipt {
@@ -1287,6 +1313,7 @@ impl Session {
             payload_size,
             verbatim_resend,
             first_send,
+            priority_seq,
         } = receipt;
 
         trace!(payload_size, is_padding, "Poll RTP: {:?}", header);
@@ -1317,6 +1344,12 @@ impl Session {
             };
             self.twcc_tx_register
                 .register_seq(packet_id, now, payload_size);
+            if let Some(p) = priority_seq {
+                if self.priority_twcc.len() >= PRIORITY_TWCC_LEN {
+                    self.priority_twcc.pop_front();
+                }
+                self.priority_twcc.push_back((twcc_seq, stream_ssrc, p));
+            }
             if !first_send {
                 self.twcc_tx_register.mark_last_not_first_send();
             }
@@ -1621,6 +1654,9 @@ pub struct PacketReceipt {
     /// The packet is media sent for the first time: not a resend (RTX or in-band) and not
     /// padding (observation only: `Bwe::report_delivery`).
     pub first_send: bool,
+    /// The `RtpWrite::resend_priority` packet this transmission carries (itself, or the one an
+    /// RTX resend repeats), so its acknowledgement reaches the stream.
+    pub priority_seq: Option<SeqNo>,
 }
 
 /// Find the PayloadParams for the given Pt, either when the Pt is the main Pt for the Codec or
