@@ -138,6 +138,43 @@ impl<'a> Bwe<'a> {
     pub fn report_delivery(&self) -> Option<ReportDelivery> {
         self.0.session.report_delivery()
     }
+
+    /// The estimate as it stands now, without the 3 s smoothing of
+    /// [`Event::EgressBitrateEstimate`][crate::Event::EgressBitrateEstimate], and its parts:
+    /// the delay-based and the loss-based estimates. It moves with each TWCC report applied and
+    /// each timeout; `PeerStats::bwe_tx` is the same value, sampled once per stats
+    /// interval. `None` without BWE.
+    ///
+    /// Read only: it does not change the estimate or anything else.
+    pub fn raw_estimate(&self) -> Option<RawEstimate> {
+        self.0.session.raw_estimate()
+    }
+
+    /// Whether the delay-based detector currently signals overuse (the one-way delay gradient
+    /// over its threshold). `None` without BWE.
+    ///
+    /// Read only: it does not change the estimate or anything else.
+    pub fn is_overusing(&self) -> Option<bool> {
+        self.0.session.is_overusing()
+    }
+}
+
+/// The unsmoothed estimate and its parts ([`Bwe::raw_estimate`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RawEstimate {
+    /// The estimate: the delay-based one, limited by the loss-based one while the loss
+    /// controller is limiting, or the RTT backoff's target while it applies. `None` before
+    /// the first estimate.
+    pub estimate: Option<Bitrate>,
+    /// The delay-based estimate.
+    pub delay_based: Option<Bitrate>,
+    /// The loss-based estimate (it limits [`RawEstimate::estimate`] only while
+    /// [`RawEstimate::loss_limited`]).
+    pub loss_based: Option<Bitrate>,
+    /// The loss controller is limiting (decreasing or recovering), not deferring to the delay.
+    pub loss_limited: bool,
+    /// The RTT backoff's target is the estimate.
+    pub rtt_backoff: bool,
 }
 
 /// Delivery over the packets one TWCC report newly covered ([`Bwe::report_delivery`]).

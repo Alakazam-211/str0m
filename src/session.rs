@@ -1450,6 +1450,14 @@ impl Session {
         self.bwe.as_ref().and_then(|bwe| bwe.report_delivery())
     }
 
+    pub fn raw_estimate(&self) -> Option<crate::bwe::RawEstimate> {
+        self.bwe.as_ref().map(|bwe| bwe.raw_estimate())
+    }
+
+    pub fn is_overusing(&self) -> Option<bool> {
+        self.bwe.as_ref().map(|bwe| bwe.is_overusing())
+    }
+
     pub fn acked_recent_bitrate(&self) -> Option<Bitrate> {
         self.bwe.as_ref().and_then(|bwe| bwe.acked_recent_bitrate())
     }

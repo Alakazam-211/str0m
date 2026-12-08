@@ -45,6 +45,11 @@ Every option it adds is off by default.
   delivery over the packets the last TWCC report newly covered (observation only).
 - `Bwe::report_delivery`'s `queue_delay`: the report's lowest one-way delay above the lowest
   per-report value of the last 30 s (observation only).
+- `Bwe::raw_estimate`: the estimate without the 3 s smoothing of `EgressBitrateEstimate`, and its
+  delay-based and loss-based parts, as they stand after each TWCC report (observation only;
+  Sew #39 B2).
+- `Bwe::is_overusing`: whether the delay-based detector signals overuse now (observation only;
+  for Sew #37, the early warning; unused so far).
 - `d65ece34`, `5c079427`, `ab226013` `RtcConfig::set_twcc_report_every_loss` (TWCC feedback reports
   a loss at the edge between two reports, as browsers do) and `set_bwe_stale_loss_recovery`
   (loss-limited evidence turns stale after 2 s without feedback, so probing can find capacity

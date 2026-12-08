@@ -139,6 +139,11 @@ impl Bwe {
         self.bwe.report_delivery
     }
 
+    /// The unsmoothed estimate and its parts (observation only).
+    pub fn raw_estimate(&self) -> api::RawEstimate {
+        self.bwe.raw_estimate()
+    }
+
     /// One packet sent with a transport-wide sequence number (observation only).
     pub fn on_twcc_sent(&mut self, size: DataSize, now: Instant) {
         self.bwe.sent_recent.push(now, size);
@@ -308,6 +313,18 @@ impl SendSideBandwidthEstimator {
     /// re-excite the system while we're already congested.
     pub fn is_overusing(&self) -> bool {
         self.delay_controller.is_overusing()
+    }
+
+    /// The estimate as it stands now, unsmoothed, and its parts ([`api::RawEstimate`]).
+    pub fn raw_estimate(&self) -> api::RawEstimate {
+        let loss = self.loss_controller.loss_based_result();
+        api::RawEstimate {
+            estimate: self.last_estimate(),
+            delay_based: self.delay_controller.last_estimate(),
+            loss_based: loss.bandwidth_estimate,
+            loss_limited: !matches!(loss.state, LossControllerState::DelayBased),
+            rtt_backoff: self.rtt_backoff.target.is_some(),
+        }
     }
 
     /// Update ALR detector with actual bytes sent.
@@ -978,6 +995,41 @@ mod report_delivery_test {
                 queue_delay: Some(Duration::ZERO),
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod raw_estimate_test {
+    use super::*;
+    use crate::rtp_::{TwccPacketId, TwccSendRecord};
+
+    #[test]
+    fn raw_estimate_is_the_unsmoothed_estimate_and_its_parts() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(1000));
+        let raw = bwe.raw_estimate();
+        assert_eq!(raw.estimate, bwe.last_estimate());
+        assert!(!raw.loss_limited);
+        assert!(!raw.rtt_backoff);
+        // reports move it with the estimate itself, with no smoothing between
+        for i in 0..50_u64 {
+            let r = TwccSendRecord::test_new(
+                TwccPacketId::new(i),
+                ms(i * 10),
+                1000,
+                ms(i * 10 + 40),
+                Some(ms(i * 10 + 20)),
+            );
+            bwe.update([&r].into_iter(), ms(i * 10 + 40));
+            let raw = bwe.raw_estimate();
+            assert_eq!(raw.estimate, bwe.last_estimate());
+            assert_eq!(raw.delay_based, bwe.delay_controller.last_estimate());
+            assert_eq!(
+                raw.loss_based,
+                bwe.loss_controller.loss_based_result().bandwidth_estimate
+            );
+        }
     }
 }
 
