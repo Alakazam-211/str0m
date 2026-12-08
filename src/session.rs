@@ -1458,6 +1458,10 @@ impl Session {
         self.bwe.as_ref().map(|bwe| bwe.is_overusing())
     }
 
+    pub fn diag_uncovered_age(&self, now: Instant) -> Option<Duration> {
+        self.twcc_tx_register.diag_uncovered_age(now)
+    }
+
     pub fn diag_report_delays(&self) -> Option<(Duration, Duration, Duration)> {
         self.bwe.as_ref().and_then(|b| b.diag_report_delays())
     }
