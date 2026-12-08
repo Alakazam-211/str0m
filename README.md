@@ -41,6 +41,10 @@ Every option it adds is off by default.
   counts and a per-packet log of the NACKed packets not resent, by reason.
 - `bce19a1f`, `b1c3bcfa` `set_map_hash_seed`: a run-time, per-thread opt-in for seeded map
   iteration order (reproducible simulations); std's random keys otherwise.
+- `set_wallclock_anchor`: a run-time, per-thread opt-in that maps a given `Instant` to a given
+  `SystemTime` for str0m's wall-clock times (NTP times in SR/RR and the RTT from them,
+  abs-send-time, abs-capture-time), so a simulation on a virtual clock rounds them the same in
+  every run (reproducible simulations); the process-wide pair from the real clock otherwise.
 - `f45799a6`, `0e24de5e`, `def6b3f1`, `c9582903`, `3da92299` `Bwe::report_delivery`: read-only
   delivery over the packets the last TWCC report newly covered (observation only).
 - `Bwe::report_delivery`'s `queue_delay`: the report's lowest one-way delay above the lowest
