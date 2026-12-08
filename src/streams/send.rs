@@ -152,6 +152,9 @@ pub struct StreamTx {
     /// Of those, the ones a TWCC report had received (any transmission: the first, an in-band
     /// resend or an RTX resend), at most `PRIORITY_SEQS_LEN`.
     priority_acked: VecDeque<SeqNo>,
+    /// The packets the last [`StreamTx::set_rtx_cache_keeping_priority`] kept, until
+    /// [`StreamTx::release_kept_priority`].
+    priority_kept: Vec<SeqNo>,
     /// Priority resends sent while the RTX ratio was over the cap (observation only).
     priority_over_cap: PriorityOverCap,
     /// The last `REFUSAL_LOG_LEN` of them, with the ratio when each was sent (observation only).
@@ -565,6 +568,7 @@ impl StreamTx {
             cache_replaced_after: None,
             priority_seqs: VecDeque::new(),
             priority_acked: VecDeque::new(),
+            priority_kept: Vec::new(),
             priority_over_cap: PriorityOverCap::default(),
             priority_over_cap_log: VecDeque::new(),
             padding: 0,
@@ -691,9 +695,11 @@ impl StreamTx {
         self.cache_replaced_after = self.rtx_cache.last_cached_seq_no();
         let mut old = std::mem::replace(&mut self.rtx_cache, RtxCache::new(max_packets, max_age));
         let mut kept = 0;
+        self.priority_kept.clear();
         for s in keep {
             if self.rtx_cache.keep_from(&mut old, s) {
                 kept += 1;
+                self.priority_kept.push(s);
             }
         }
         if rtx_ratio_cap.is_some() {
@@ -1471,6 +1477,21 @@ impl StreamTx {
             .count()
     }
 
+    /// Drops the packets the last [`StreamTx::set_rtx_cache_keeping_priority`] kept from the
+    /// RTX cache (and from the priority packets): an application that kept an earlier switch's
+    /// keyframe across a cache replacement lets it go once a later switch's keyframe has gone
+    /// out. A NACK for one of them is then refused `Replaced`. Returns how many were dropped.
+    pub fn release_kept_priority(&mut self) -> usize {
+        let mut n = 0;
+        for s in std::mem::take(&mut self.priority_kept) {
+            if self.rtx_cache.remove(s) {
+                n += 1;
+            }
+            self.priority_seqs.retain(|p| *p != s);
+        }
+        n
+    }
+
     /// A TWCC report had priority packet `seq_no` received.
     pub(crate) fn mark_priority_acked(&mut self, seq_no: SeqNo) {
         if !self.priority_seqs.contains(&seq_no) || self.priority_acked.contains(&seq_no) {
@@ -2036,6 +2057,12 @@ mod test {
                 .any(|(s, why)| *s == 7 && why == ResendRefusal::Replaced)
         );
         assert!(!stream.resend_refusal_log().any(|(s, _)| *s == 4));
+        // released: the kept packets leave the cache and stop counting as pending
+        assert_eq!(stream.release_kept_priority(), 2);
+        assert!(!stream.rtx_cache.contains(4.into()));
+        assert!(!stream.rtx_cache.contains(6.into()));
+        assert_eq!(stream.priority_pending(), 0);
+        assert_eq!(stream.release_kept_priority(), 0);
     }
 
     #[test]

@@ -104,6 +104,11 @@ impl RtxCache {
         self.packet_by_seq_no.get(*seq_no).is_some()
     }
 
+    /// Removes packet `seq_no` from the cache.
+    pub fn remove(&mut self, seq_no: SeqNo) -> bool {
+        self.packet_by_seq_no.take(*seq_no).is_some()
+    }
+
     /// Moves packet `seq_no` from `old` into this cache, with its NACK bookkeeping and the
     /// time it was cached. It is not offered as a spurious (padding) resend.
     pub fn keep_from(&mut self, old: &mut RtxCache, seq_no: SeqNo) -> bool {
