@@ -14,6 +14,7 @@
 //! and default constants, enabling compatible bandwidth discovery with WebRTC endpoints.
 
 use std::cmp::Ordering;
+use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,9 @@ pub use probe::ProbeClusterConfig;
 pub(crate) use probe::ProbeClusterConfig;
 
 const STARTUP_PHASE: Duration = Duration::from_secs(2);
+/// The queue delay of a report ([`api::ReportDelivery::queue_delay`]) is measured above the
+/// lowest per-report one-way delay offset of this long.
+const QUEUE_DELAY_MIN_WINDOW: Duration = Duration::from_secs(30);
 /// Loss-limited (decreasing) is evidence about the packets TWCC reported on. With no report
 /// for this long (nothing sent: no media and no probes), that evidence is stale: the loss
 /// controller forgets it and returns to delay-based, so probing (blocked while loss-limited) can
@@ -183,6 +187,10 @@ struct SendSideBandwidthEstimator {
     sent_recent: SentRecent,
     /// Delivery over the packets the last TWCC report newly covered, for the application only.
     report_delivery: Option<api::ReportDelivery>,
+    /// Each report's lowest one-way delay offset (µs) over the last [`QUEUE_DELAY_MIN_WINDOW`],
+    /// increasing from the front (the front is the window's minimum), for
+    /// [`api::ReportDelivery::queue_delay`].
+    report_delay_mins: VecDeque<(Instant, i128)>,
     probe_control: ProbeControl,
     probe_estimator: ProbeEstimator,
     // First nonempty transport feedback; starts loss estimation and enables ALR probing.
@@ -282,6 +290,7 @@ impl SendSideBandwidthEstimator {
             acked_recent: AckedRecent::default(),
             sent_recent: SentRecent::default(),
             report_delivery: None,
+            report_delay_mins: VecDeque::new(),
             probe_control: ProbeControl::new(),
             probe_estimator: ProbeEstimator::new(),
             started_at: None,
@@ -368,6 +377,7 @@ impl SendSideBandwidthEstimator {
         }
         if !send_records.is_empty() {
             let reports = self.report_delivery.map_or(0, |d| d.reports) + 1;
+            let queue_delay = self.report_queue_delay(&send_records, now);
             self.report_delivery = Some(api::ReportDelivery {
                 reports,
                 acked_bytes,
@@ -379,6 +389,7 @@ impl SendSideBandwidthEstimator {
                     .count() as u64,
                 first_acked_packets: first_acked,
                 first_sent_packets: first_sent,
+                queue_delay,
             });
         }
         for record in send_records.iter() {
@@ -560,6 +571,40 @@ impl SendSideBandwidthEstimator {
     fn loss_evidence_stale(&self, now: Instant) -> bool {
         self.last_feedback
             .is_some_and(|t| now.saturating_duration_since(t) >= LOSS_EVIDENCE_STALE)
+    }
+
+    /// The queue delay one report shows ([`api::ReportDelivery::queue_delay`]): its lowest
+    /// one-way delay offset (remote receive time minus send time; the two clocks differ by a
+    /// constant) above the lowest per-report offset of the last [`QUEUE_DELAY_MIN_WINDOW`].
+    fn report_queue_delay(
+        &mut self,
+        records: &[&TwccSendRecord],
+        now: Instant,
+    ) -> Option<Duration> {
+        let offset = records
+            .iter()
+            .filter_map(|r| {
+                let recv = r.remote_recv_time()?;
+                let send = r.local_send_time();
+                Some(match recv.checked_duration_since(send) {
+                    Some(d) => d.as_micros() as i128,
+                    None => -(send.duration_since(recv).as_micros() as i128),
+                })
+            })
+            .min()?;
+        let mins = &mut self.report_delay_mins;
+        while mins.back().is_some_and(|b| b.1 >= offset) {
+            mins.pop_back();
+        }
+        mins.push_back((now, offset));
+        while mins
+            .front()
+            .is_some_and(|f| now.saturating_duration_since(f.0) > QUEUE_DELAY_MIN_WINDOW)
+        {
+            mins.pop_front();
+        }
+        let min = mins.front().map_or(offset, |f| f.1);
+        Some(Duration::from_micros((offset - min).max(0) as u64))
     }
 
     /// Get the latest estimate.
@@ -929,7 +974,50 @@ mod report_delivery_test {
                 // first sends: 1, 3 and 4; 3 was not received
                 first_acked_packets: 2,
                 first_sent_packets: 3,
+                // the first report: its lowest one-way delay is the window's minimum
+                queue_delay: Some(Duration::ZERO),
             })
+        );
+    }
+}
+
+#[cfg(test)]
+mod report_queue_delay_test {
+    use super::*;
+    use crate::rtp_::TwccPacketId;
+
+    #[test]
+    fn report_queue_delay_is_the_lowest_offset_above_the_30_s_minimum() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let rec = |id: u64, sent: u64, recv: Option<u64>, at: u64| {
+            TwccSendRecord::test_new(TwccPacketId::new(id), ms(sent), 1000, ms(at), recv.map(ms))
+        };
+        let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(1000));
+        // One-way delays 20 and 30 ms: the lowest, 20 ms, is the window's minimum.
+        let (a, b) = (rec(1, 0, Some(20), 40), rec(2, 5, Some(35), 40));
+        bwe.update([&a, &b].into_iter(), ms(40));
+        assert_eq!(
+            bwe.report_delivery.unwrap().queue_delay,
+            Some(Duration::ZERO)
+        );
+        // Lowest 70 ms (a lost packet does not count): 50 ms of queue.
+        let (c, d) = (rec(3, 100, Some(170), 200), rec(4, 105, None, 200));
+        bwe.update([&c, &d].into_iter(), ms(200));
+        assert_eq!(
+            bwe.report_delivery.unwrap().queue_delay,
+            Some(Duration::from_millis(50))
+        );
+        // Only lost packets: no reading.
+        let e = rec(5, 300, None, 400);
+        bwe.update([&e].into_iter(), ms(400));
+        assert_eq!(bwe.report_delivery.unwrap().queue_delay, None);
+        // 31 s later the earlier minimum has left the window.
+        let f = rec(6, 31_000, Some(31_070), 31_100);
+        bwe.update([&f].into_iter(), ms(31_100));
+        assert_eq!(
+            bwe.report_delivery.unwrap().queue_delay,
+            Some(Duration::ZERO)
         );
     }
 }

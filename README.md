@@ -43,6 +43,8 @@ Every option it adds is off by default.
   iteration order (reproducible simulations); std's random keys otherwise.
 - `f45799a6`, `0e24de5e`, `def6b3f1`, `c9582903`, `3da92299` `Bwe::report_delivery`: read-only
   delivery over the packets the last TWCC report newly covered (observation only).
+- `Bwe::report_delivery`'s `queue_delay`: the report's lowest one-way delay above the lowest
+  per-report value of the last 30 s (observation only).
 - `d65ece34`, `5c079427`, `ab226013` `RtcConfig::set_twcc_report_every_loss` (TWCC feedback reports
   a loss at the edge between two reports, as browsers do) and `set_bwe_stale_loss_recovery`
   (loss-limited evidence turns stale after 2 s without feedback, so probing can find capacity

@@ -1,5 +1,7 @@
 //! Bandwidth estimation.
 
+use std::time::Duration;
+
 use crate::poll::RtcMut;
 use crate::{Rtc, rtp_::Mid};
 
@@ -158,4 +160,8 @@ pub struct ReportDelivery {
     pub first_acked_packets: u64,
     /// The covered packets that were media sent for the first time.
     pub first_sent_packets: u64,
+    /// The queue delay this report shows: the lowest one-way delay (remote receive time minus
+    /// send time) among its packets reported received, above the lowest such per-report value
+    /// of the last 30 s. `None` when the report has no packet reported received.
+    pub queue_delay: Option<Duration>,
 }
