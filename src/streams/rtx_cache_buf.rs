@@ -105,7 +105,7 @@ impl<T> EvictingBuffer<T> {
             // wrapped around.
             if entry.position != position {
                 // Make space to continue.
-                self.grow();
+                self.grow(position);
                 index = self.index_for_position(position);
             }
         }
@@ -204,16 +204,28 @@ impl<T> EvictingBuffer<T> {
         self.next_evict = Some(position);
     }
 
-    fn grow(&mut self) {
+    fn grow(&mut self, incoming: u64) {
         if self.buf.len() >= self.max_size {
             // No growing.
             return;
         }
 
         // This is the new sized buffer. We can make other strategies for growing.
+        // Sew: at least the span of the positions held, so no two of them share an index after
+        // the move (with a gap in the positions, as packets kept across a cache replacement
+        // leave, the 33 % step alone could make two of them collide and drop one).
+        let span = {
+            let (lo, hi) = self
+                .buf
+                .iter()
+                .flatten()
+                .map(|e| e.position)
+                .fold((incoming, incoming), |(lo, hi), p| (lo.min(p), hi.max(p)));
+            usize::try_from(hi - lo + 1).unwrap_or(usize::MAX)
+        };
         let new_size = self
             .max_size
-            .min((self.buf.len() * 133) / 100)
+            .min(((self.buf.len() * 133) / 100).max(span))
             .max(self.buf.len() + 1);
 
         let old_buffer = mem::replace(&mut self.buf, prepare_buf(new_size));
@@ -281,6 +293,22 @@ impl<T> EvictingBuffer<T> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn grow_keeps_entries_across_a_gap() {
+        let mut buf = EvictingBuffer::new(10, Duration::from_secs(10), 100);
+        let now = Instant::now();
+        // kept entries far behind the ones pushed next (a cache replaced with some kept)
+        for p in 100..106 {
+            buf.push(p, now, p);
+        }
+        for p in 127..160 {
+            buf.push(p, now, p);
+        }
+        for p in (100..106).chain(127..160) {
+            assert_eq!(buf.get(p), Some(&p), "position {p}");
+        }
+    }
 
     #[test]
     fn push_and_get() {
