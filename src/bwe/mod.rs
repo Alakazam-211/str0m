@@ -130,6 +130,12 @@ impl Bwe {
 
     /// Diagnostics only: the loss controller's state and bounds, the age of the last reported
     /// loss.
+    /// Diagnostics only: the last report's lowest, median and newest-packet one-way delay above
+    /// the 30 s minimum of the per-report lowest.
+    pub fn diag_report_delays(&self) -> Option<(Duration, Duration, Duration)> {
+        self.bwe.diag_report_delays
+    }
+
     pub fn loss_debug(&self, now: Instant) -> String {
         format!(
             "{} last_loss_age_ms {} estimate {:?}",
@@ -209,6 +215,9 @@ struct SendSideBandwidthEstimator {
     /// increasing from the front (the front is the window's minimum), for
     /// [`api::ReportDelivery::queue_delay`].
     report_delay_mins: VecDeque<(Instant, i128)>,
+    /// Diagnostics: the last report's lowest, median and newest-packet one-way delay above the
+    /// window's minimum.
+    diag_report_delays: Option<(Duration, Duration, Duration)>,
     probe_control: ProbeControl,
     probe_estimator: ProbeEstimator,
     // First nonempty transport feedback; starts loss estimation and enables ALR probing.
@@ -313,6 +322,7 @@ impl SendSideBandwidthEstimator {
             sent_recent: SentRecent::default(),
             report_delivery: None,
             report_delay_mins: VecDeque::new(),
+            diag_report_delays: None,
             probe_control: ProbeControl::new(),
             probe_estimator: ProbeEstimator::new(),
             started_at: None,
@@ -609,17 +619,24 @@ impl SendSideBandwidthEstimator {
         records: &[&TwccSendRecord],
         now: Instant,
     ) -> Option<Duration> {
-        let offset = records
+        let mut all: Vec<(Instant, i128)> = records
             .iter()
             .filter_map(|r| {
                 let recv = r.remote_recv_time()?;
                 let send = r.local_send_time();
-                Some(match recv.checked_duration_since(send) {
-                    Some(d) => d.as_micros() as i128,
-                    None => -(send.duration_since(recv).as_micros() as i128),
-                })
+                Some((
+                    recv,
+                    match recv.checked_duration_since(send) {
+                        Some(d) => d.as_micros() as i128,
+                        None => -(send.duration_since(recv).as_micros() as i128),
+                    },
+                ))
             })
-            .min()?;
+            .collect();
+        let offset = all.iter().map(|x| x.1).min()?;
+        let newest = all.iter().max_by_key(|x| x.0).map(|x| x.1).unwrap_or(offset);
+        all.sort_by_key(|x| x.1);
+        let median = all[all.len() / 2].1;
         let mins = &mut self.report_delay_mins;
         while mins.back().is_some_and(|b| b.1 >= offset) {
             mins.pop_back();
@@ -632,6 +649,8 @@ impl SendSideBandwidthEstimator {
             mins.pop_front();
         }
         let min = mins.front().map_or(offset, |f| f.1);
+        let d = |v: i128| Duration::from_micros((v - min).max(0) as u64);
+        self.diag_report_delays = Some((d(offset), d(median), d(newest)));
         Some(Duration::from_micros((offset - min).max(0) as u64))
     }
 
