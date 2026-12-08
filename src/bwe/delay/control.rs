@@ -147,6 +147,10 @@ impl DelayController {
     ///
     /// This is useful for gating behaviors (like probing) that would otherwise
     /// re-excite the system while we're already congested.
+    pub fn diag_trendline(&self) -> (f64, f64, u64) {
+        self.trendline_estimator.diag_state()
+    }
+
     pub fn is_overusing(&self) -> bool {
         self.trendline_estimator.hypothesis() == BandwidthUsage::Overuse
     }

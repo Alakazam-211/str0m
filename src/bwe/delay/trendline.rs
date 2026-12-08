@@ -52,6 +52,9 @@ pub struct TrendlineEstimator {
 
     /// Our current hypothesis about the bandwidth usage.
     hypothesis: BandwidthUsage,
+    /// DIAG: the last modified trend and the number of trend updates.
+    diag_modified_trend: f64,
+    diag_updates: u64,
 }
 
 impl TrendlineEstimator {
@@ -68,7 +71,15 @@ impl TrendlineEstimator {
             overuse: None,
             last_threshold_update: None,
             hypothesis: BandwidthUsage::Normal,
+            diag_modified_trend: 0.0,
+            diag_updates: 0,
         }
+    }
+
+    /// DIAG (not for release): the last modified trend, the adaptive threshold and the number
+    /// of trend updates so far.
+    pub fn diag_state(&self) -> (f64, f64, u64) {
+        (self.diag_modified_trend, self.delay_threshold, self.diag_updates)
     }
 
     pub fn add_delay_observation(&mut self, delay_variation: InterGroupDelayDelta, now: Instant) {
@@ -182,6 +193,8 @@ impl TrendlineEstimator {
             * THRESHOLD_GAIN;
 
         log_trendline_modified_trend!(modified_trend, self.delay_threshold);
+        self.diag_modified_trend = modified_trend;
+        self.diag_updates += 1;
 
         if modified_trend > self.delay_threshold {
             let overuse = match &mut self.overuse {

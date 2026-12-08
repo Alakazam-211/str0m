@@ -1454,6 +1454,10 @@ impl Session {
         self.bwe.as_ref().map(|bwe| bwe.raw_estimate())
     }
 
+    pub fn diag_trendline(&self) -> Option<(f64, f64, u64)> {
+        self.bwe.as_ref().map(|bwe| bwe.diag_trendline())
+    }
+
     pub fn is_overusing(&self) -> Option<bool> {
         self.bwe.as_ref().map(|bwe| bwe.is_overusing())
     }

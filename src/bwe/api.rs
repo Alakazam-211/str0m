@@ -150,6 +150,12 @@ impl<'a> Bwe<'a> {
         self.0.session.raw_estimate()
     }
 
+    /// DIAG (not for release): the delay detector's last modified trend, its adaptive
+    /// threshold and the number of trend updates (read only).
+    pub fn diag_trendline(&self) -> Option<(f64, f64, u64)> {
+        self.0.session.diag_trendline()
+    }
+
     /// Whether the delay-based detector currently signals overuse (the one-way delay gradient
     /// over its threshold). `None` without BWE.
     ///
