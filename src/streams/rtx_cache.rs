@@ -101,7 +101,17 @@ impl RtxCache {
 
     /// Whether packet `seq_no` is in the cache.
     pub fn contains(&self, seq_no: SeqNo) -> bool {
-        self.packet_by_seq_no.contains(*seq_no)
+        self.packet_by_seq_no.get(*seq_no).is_some()
+    }
+
+    /// Moves packet `seq_no` from `old` into this cache, with its NACK bookkeeping and the
+    /// time it was cached. It is not offered as a spurious (padding) resend.
+    pub fn keep_from(&mut self, old: &mut RtxCache, seq_no: SeqNo) -> bool {
+        let Some((at, p)) = old.packet_by_seq_no.take(*seq_no) else {
+            return false;
+        };
+        self.packet_by_seq_no.push(*seq_no, at, p);
+        self.packet_by_seq_no.get(*seq_no).is_some()
     }
 
     /// The bytes a cached packet was first sent with, if they were kept.

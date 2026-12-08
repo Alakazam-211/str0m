@@ -227,6 +227,21 @@ impl<T> EvictingBuffer<T> {
         }
     }
 
+    /// Takes the entry at `position` out of the buffer: its timestamp and value.
+    pub fn take(&mut self, position: u64) -> Option<(Instant, T)> {
+        if self.is_inert() {
+            return None;
+        }
+        let index = self.index_for_position(position);
+        if self.buf[index]
+            .as_ref()
+            .is_some_and(|e| e.position == position)
+        {
+            return self.buf[index].take().map(|e| (e.timestamp, e.value));
+        }
+        None
+    }
+
     pub fn contains(&self, position: u64) -> bool {
         if self.is_inert() {
             return false;

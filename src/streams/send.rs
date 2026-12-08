@@ -652,9 +652,50 @@ impl StreamTx {
         max_age: Duration,
         rtx_ratio_cap: Option<f32>,
     ) {
+        self.replace_rtx_cache(max_packets, max_age, rtx_ratio_cap, false);
+    }
+
+    /// As [`StreamTx::set_rtx_cache`], but the [`RtpWrite::resend_priority`] packets still
+    /// pending ([`StreamTx::priority_pending`]) move into the new cache, with their NACK
+    /// bookkeeping: everything else is dropped. An application that clears the cache of a
+    /// layer it switched away from keeps the keyframe an earlier switch started on resendable
+    /// until it is through.
+    ///
+    /// Returns how many packets were kept.
+    pub fn set_rtx_cache_keeping_priority(
+        &mut self,
+        max_packets: usize,
+        max_age: Duration,
+        rtx_ratio_cap: Option<f32>,
+    ) -> usize {
+        self.replace_rtx_cache(max_packets, max_age, rtx_ratio_cap, true)
+    }
+
+    fn replace_rtx_cache(
+        &mut self,
+        max_packets: usize,
+        max_age: Duration,
+        rtx_ratio_cap: Option<f32>,
+        keep_priority: bool,
+    ) -> usize {
+        let keep: Vec<SeqNo> = if keep_priority {
+            self.priority_seqs
+                .iter()
+                .filter(|s| !self.priority_acked.contains(s) && self.rtx_cache.contains(**s))
+                .copied()
+                .collect()
+        } else {
+            Vec::new()
+        };
         // Dump old cache to avoid having to deal with resizing logic inside the cache impl.
         self.cache_replaced_after = self.rtx_cache.last_cached_seq_no();
-        self.rtx_cache = RtxCache::new(max_packets, max_age);
+        let mut old = std::mem::replace(&mut self.rtx_cache, RtxCache::new(max_packets, max_age));
+        let mut kept = 0;
+        for s in keep {
+            if self.rtx_cache.keep_from(&mut old, s) {
+                kept += 1;
+            }
+        }
         if rtx_ratio_cap.is_some() {
             self.stats
                 .bytes_transmitted
@@ -667,6 +708,7 @@ impl StreamTx {
             self.stats.bytes_retransmitted = None;
         }
         self.rtx_ratio_cap = rtx_ratio_cap;
+        kept
     }
 
     /// Configure per-packet limits on answering incoming NACKs.
@@ -1448,6 +1490,7 @@ impl StreamTx {
     }
 
     fn not_cached_reason(&self, seq_no: SeqNo) -> ResendRefusal {
+        // (a packet kept across a replacement is in the cache: it never gets here)
         if self.sent_not_nackable.contains(&seq_no) {
             ResendRefusal::NotNackable
         } else if self.cache_replaced_after.is_some_and(|r| seq_no <= r) {
@@ -1963,6 +2006,36 @@ mod test {
             stream.rtx_cache.cache_sent_packet(pkt, now, false);
         }
         stream
+    }
+
+    #[test]
+    fn set_rtx_cache_keeping_priority_keeps_only_pending_priority_packets() {
+        let now = Instant::now();
+        let mut stream = nack_policy_stream(now);
+        for seq in [4_u64, 5, 6] {
+            stream.priority_seqs.push_back(seq.into());
+        }
+        stream.mark_priority_acked(5.into());
+        let kept = stream.set_rtx_cache_keeping_priority(1024, Duration::from_secs(3), None);
+        assert_eq!(kept, 2, "4 and 6: pending; 5: acknowledged");
+        for seq in 1..=10_u64 {
+            assert_eq!(
+                stream.rtx_cache.contains(seq.into()),
+                seq == 4 || seq == 6,
+                "seq {seq}"
+            );
+        }
+        assert_eq!(stream.priority_pending(), 2);
+        // a NACK for a kept packet is answered; one for a dropped packet is refused Replaced
+        let entries = [4_u16, 7].map(|pid| NackEntry { pid, blp: 0 });
+        stream.handle_nack(entries.into_iter(), now);
+        assert!(stream.poll_packet_resend(now).is_some(), "4 is resent");
+        assert!(
+            stream
+                .resend_refusal_log()
+                .any(|(s, why)| *s == 7 && why == ResendRefusal::Replaced)
+        );
+        assert!(!stream.resend_refusal_log().any(|(s, _)| *s == 4));
     }
 
     #[test]
