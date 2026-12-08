@@ -1491,6 +1491,10 @@ impl Session {
         self.bwe.as_ref().map(|bwe| bwe.is_overusing())
     }
 
+    pub fn diag_report_delays(&self) -> Option<(Duration, Duration, Duration)> {
+        self.bwe.as_ref().and_then(|b| b.diag_report_delays())
+    }
+
     pub fn loss_debug(&self, now: Instant) -> Option<String> {
         self.bwe.as_ref().map(|b| b.loss_debug(now))
     }
