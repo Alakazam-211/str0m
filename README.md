@@ -54,6 +54,9 @@ Every option it adds is off by default.
   Sew #39 B2).
 - `Bwe::is_overusing`: whether the delay-based detector signals overuse now (observation only;
   for Sew #37, the early warning; unused so far).
+- `StreamTx::priority_pending`: the `resend_priority` packets still in the RTX cache that no TWCC
+  report has had received yet (any transmission), so an application can hold back a cache flush
+  until they are through (read only; Sew RTXKEEP).
 - `d65ece34`, `5c079427`, `ab226013` `RtcConfig::set_twcc_report_every_loss` (TWCC feedback reports
   a loss at the edge between two reports, as browsers do) and `set_bwe_stale_loss_recovery`
   (loss-limited evidence turns stale after 2 s without feedback, so probing can find capacity
