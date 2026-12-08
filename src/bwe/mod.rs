@@ -166,6 +166,10 @@ impl Bwe {
         self.bwe.rtt_backoff.on_packet_sent(now);
     }
 
+    pub fn diag_trendline(&self) -> (f64, f64, u64) {
+        self.bwe.delay_controller.diag_trendline()
+    }
+
     pub fn is_overusing(&self) -> bool {
         self.bwe.is_overusing()
     }
