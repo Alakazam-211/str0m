@@ -149,6 +149,9 @@ pub struct StreamTx {
     /// Sequence numbers of the last `PRIORITY_SEQS_LEN` packets written with
     /// [`RtpWrite::resend_priority`].
     priority_seqs: VecDeque<SeqNo>,
+    /// Of those, the ones a TWCC report had received (any transmission: the first, an in-band
+    /// resend or an RTX resend), at most `PRIORITY_SEQS_LEN`.
+    priority_acked: VecDeque<SeqNo>,
     /// Priority resends sent while the RTX ratio was over the cap (observation only).
     priority_over_cap: PriorityOverCap,
     /// The last `REFUSAL_LOG_LEN` of them, with the ratio when each was sent (observation only).
@@ -561,6 +564,7 @@ impl StreamTx {
             sent_not_nackable: VecDeque::new(),
             cache_replaced_after: None,
             priority_seqs: VecDeque::new(),
+            priority_acked: VecDeque::new(),
             priority_over_cap: PriorityOverCap::default(),
             priority_over_cap_log: VecDeque::new(),
             padding: 0,
@@ -1009,9 +1013,18 @@ impl StreamTx {
         }
 
         let seq_no = next.seq_no;
+        let kind = next.kind;
         if next.kind == NextPacketKind::Regular {
             self.last_sent_seq_no = seq_no;
         }
+        // The priority packet this transmission carries (itself, or the one an RTX resend
+        // repeats), for its acknowledgement by TWCC (`priority_pending`).
+        let priority_seq = match kind {
+            NextPacketKind::Regular => Some(seq_no),
+            NextPacketKind::Resend(orig) => Some(orig),
+            _ => None,
+        }
+        .filter(|s| self.priority_seqs.contains(s));
 
         self.last_used = now;
 
@@ -1060,6 +1073,7 @@ impl StreamTx {
             payload_size: body_len,
             verbatim_resend: false,
             first_send: pop_send_queue && !is_padding,
+            priority_seq,
         })
     }
 
@@ -1088,6 +1102,9 @@ impl StreamTx {
             payload_size,
             verbatim_resend: true,
             first_send: false,
+            // the same transport-wide sequence number as the first transmission, which
+            // already stands for it
+            priority_seq: None,
         })
     }
 
@@ -1396,6 +1413,31 @@ impl StreamTx {
     /// Read only.
     pub fn priority_over_cap_log(&self) -> impl Iterator<Item = (SeqNo, f32)> + '_ {
         self.priority_over_cap_log.iter().copied()
+    }
+
+    /// Packets written with [`RtpWrite::resend_priority`] that are still in the RTX cache and
+    /// that no TWCC report has had received yet (in any transmission): an application can hold
+    /// back what would clear the cache ([`StreamTx::set_rtx_cache`]) until they are through.
+    /// Without TWCC on the stream nothing is ever acknowledged, so it counts every cached one.
+    ///
+    /// Read only.
+    pub fn priority_pending(&self) -> usize {
+        self.priority_seqs
+            .iter()
+            .filter(|s| !self.priority_acked.contains(s))
+            .filter(|s| self.rtx_cache.contains(**s))
+            .count()
+    }
+
+    /// A TWCC report had priority packet `seq_no` received.
+    pub(crate) fn mark_priority_acked(&mut self, seq_no: SeqNo) {
+        if !self.priority_seqs.contains(&seq_no) || self.priority_acked.contains(&seq_no) {
+            return;
+        }
+        if self.priority_acked.len() >= PRIORITY_SEQS_LEN {
+            self.priority_acked.pop_front();
+        }
+        self.priority_acked.push_back(seq_no);
     }
 
     fn log_refusal(&mut self, seq_no: SeqNo, why: ResendRefusal) {
@@ -1921,6 +1963,24 @@ mod test {
             stream.rtx_cache.cache_sent_packet(pkt, now, false);
         }
         stream
+    }
+
+    #[test]
+    fn priority_pending_counts_cached_unacknowledged_priority_packets() {
+        let now = Instant::now();
+        let mut stream = nack_policy_stream(now);
+        assert_eq!(stream.priority_pending(), 0);
+        for seq in [4_u64, 5, 6] {
+            stream.priority_seqs.push_back(seq.into());
+        }
+        assert_eq!(stream.priority_pending(), 3);
+        // a TWCC report had 5 received; a packet never written with priority is ignored
+        stream.mark_priority_acked(5.into());
+        stream.mark_priority_acked(7.into());
+        assert_eq!(stream.priority_pending(), 2);
+        // replacing the cache drops the rest: nothing left to resend
+        stream.set_rtx_cache(1024, Duration::from_secs(3), None);
+        assert_eq!(stream.priority_pending(), 0);
     }
 
     fn nack(stream: &mut StreamTx, seqs: &[u16], now: Instant) -> usize {
