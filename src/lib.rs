@@ -852,6 +852,7 @@ pub mod change;
 
 mod util;
 pub use util::set_map_hash_seed;
+pub use util::set_wallclock_anchor;
 use util::{Soonest, not_happening};
 
 mod poll;

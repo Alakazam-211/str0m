@@ -1,6 +1,33 @@
 use std::backtrace::Backtrace;
+use std::cell::Cell;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
+
+thread_local! {
+    static WALLCLOCK_ANCHOR: Cell<Option<(Instant, SystemTime)>> = const { Cell::new(None) };
+}
+
+/// Makes str0m's wall-clock times (NTP times in sender and receiver reports, the RTT from them,
+/// abs-send-time and abs-capture-time) on this thread map `instant` to `system_time`, instead of
+/// the process-wide pair taken from the real clock when str0m first needs one; `None` restores
+/// that pair (the default).
+///
+/// For reproducible simulations and tests only: with a virtual clock started at a real
+/// `Instant`, the default pair makes the 1/65536 s rounding of NTP times depend on when the
+/// simulation ran.
+pub fn set_wallclock_anchor(anchor: Option<(Instant, SystemTime)>) {
+    WALLCLOCK_ANCHOR.with(|a| a.set(anchor));
+}
+
+fn anchored(i: Instant) -> Option<SystemTime> {
+    WALLCLOCK_ANCHOR.with(|a| a.get()).map(|(ai, asys)| {
+        if i >= ai {
+            asys + (i - ai)
+        } else {
+            asys - (ai - i)
+        }
+    })
+}
 
 pub(crate) fn not_happening() -> Instant {
     const YEARS_100: Duration = Duration::from_secs(60 * 60 * 24 * 365 * 100);
@@ -43,8 +70,8 @@ static BEGINNING_OF_TIME: LazyLock<(Instant, SystemTime)> = LazyLock::new(|| {
 });
 
 pub fn epoch_to_beginning() -> Duration {
-    BEGINNING_OF_TIME
-        .1
+    anchored(BEGINNING_OF_TIME.0)
+        .unwrap_or(BEGINNING_OF_TIME.1)
         .duration_since(SystemTime::UNIX_EPOCH)
         .expect("beginning of time to be after epoch")
 }
@@ -98,8 +125,10 @@ impl InstantExt for Instant {
             warn!("Time went backwards from beginning_of_time Instant");
         }
 
-        let duration_since_time_0 = self.duration_since(BEGINNING_OF_TIME.0);
-        let system_time = BEGINNING_OF_TIME.1 + duration_since_time_0;
+        let system_time = anchored(*self).unwrap_or_else(|| {
+            let duration_since_time_0 = self.duration_since(BEGINNING_OF_TIME.0);
+            BEGINNING_OF_TIME.1 + duration_since_time_0
+        });
 
         system_time
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -119,8 +148,10 @@ impl InstantExt for Instant {
             warn!("Time went backwards from beginning_of_time Instant");
         }
 
-        let duration_since_time_0 = self.duration_since(BEGINNING_OF_TIME.0);
-        BEGINNING_OF_TIME.1 + duration_since_time_0
+        anchored(*self).unwrap_or_else(|| {
+            let duration_since_time_0 = self.duration_since(BEGINNING_OF_TIME.0);
+            BEGINNING_OF_TIME.1 + duration_since_time_0
+        })
     }
 }
 

@@ -9,6 +9,7 @@ pub(crate) mod value_history;
 mod time_tricks;
 pub(crate) use time_tricks::{InstantExt, SystemTimeExt, not_happening};
 pub(crate) use time_tricks::{already_happened, epoch_to_beginning};
+pub use time_tricks::set_wallclock_anchor;
 
 mod average;
 pub(crate) use average::MovingAverage;
