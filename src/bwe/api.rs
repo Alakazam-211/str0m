@@ -113,6 +113,12 @@ impl<'a> Bwe<'a> {
     /// or until 500 ms of acknowledged packets have been seen.
     ///
     /// Read only: it does not change the estimate or anything else.
+    /// Diagnostics only: the last report's lowest, median and newest-packet queue delay.
+    pub fn diag_report_delays(&self) -> Option<(Duration, Duration, Duration)> {
+        self.0.session.diag_report_delays()
+    }
+
+    /// Diagnostics only: the loss controller's state and bounds.
     pub fn loss_debug(&self, now: std::time::Instant) -> Option<String> {
         self.0.session.loss_debug(now)
     }
