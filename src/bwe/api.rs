@@ -160,8 +160,8 @@ pub struct ReportDelivery {
     pub first_acked_packets: u64,
     /// The covered packets that were media sent for the first time.
     pub first_sent_packets: u64,
-    /// The queue delay this report shows: the lowest one-way delay (remote receive time minus
-    /// send time) among its packets reported received, above the lowest such per-report value
-    /// of the last 30 s. `None` when the report has no packet reported received.
+    /// The queue delay this report shows: the one-way delay (remote receive time minus send
+    /// time) of its newest packet reported received, above the lowest per-report lowest one-way
+    /// delay of the last 30 s. `None` when the report has no packet reported received.
     pub queue_delay: Option<Duration>,
 }

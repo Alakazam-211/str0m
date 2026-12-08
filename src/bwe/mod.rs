@@ -573,25 +573,32 @@ impl SendSideBandwidthEstimator {
             .is_some_and(|t| now.saturating_duration_since(t) >= LOSS_EVIDENCE_STALE)
     }
 
-    /// The queue delay one report shows ([`api::ReportDelivery::queue_delay`]): its lowest
-    /// one-way delay offset (remote receive time minus send time; the two clocks differ by a
-    /// constant) above the lowest per-report offset of the last [`QUEUE_DELAY_MIN_WINDOW`].
+    /// The queue delay one report shows ([`api::ReportDelivery::queue_delay`]): the one-way
+    /// delay offset (remote receive time minus send time; the two clocks differ by a constant)
+    /// of its newest packet reported received, above the lowest per-report lowest offset of the
+    /// last [`QUEUE_DELAY_MIN_WINDOW`].
     fn report_queue_delay(
         &mut self,
         records: &[&TwccSendRecord],
         now: Instant,
     ) -> Option<Duration> {
-        let offset = records
+        let received: Vec<(Instant, i128)> = records
             .iter()
             .filter_map(|r| {
                 let recv = r.remote_recv_time()?;
                 let send = r.local_send_time();
-                Some(match recv.checked_duration_since(send) {
+                let offset = match recv.checked_duration_since(send) {
                     Some(d) => d.as_micros() as i128,
                     None => -(send.duration_since(recv).as_micros() as i128),
-                })
+                };
+                Some((recv, offset))
             })
-            .min()?;
+            .collect();
+        let offset = received.iter().map(|r| r.1).min()?;
+        // The newest packet (the latest receive time) reads a queue as it builds; the lowest
+        // offset is that of a packet that arrived before the queue grew (with delivery held
+        // in bursts, the first packet of a release).
+        let newest = received.iter().max_by_key(|r| r.0).map_or(offset, |r| r.1);
         let mins = &mut self.report_delay_mins;
         while mins.back().is_some_and(|b| b.1 >= offset) {
             mins.pop_back();
@@ -604,7 +611,7 @@ impl SendSideBandwidthEstimator {
             mins.pop_front();
         }
         let min = mins.front().map_or(offset, |f| f.1);
-        Some(Duration::from_micros((offset - min).max(0) as u64))
+        Some(Duration::from_micros((newest - min).max(0) as u64))
     }
 
     /// Get the latest estimate.
@@ -974,8 +981,9 @@ mod report_delivery_test {
                 // first sends: 1, 3 and 4; 3 was not received
                 first_acked_packets: 2,
                 first_sent_packets: 3,
-                // the first report: its lowest one-way delay is the window's minimum
-                queue_delay: Some(Duration::ZERO),
+                // the first report: its lowest one-way delay is the window's minimum; its newest
+                // packet (4, after the 100 ms delta) is 102 ms above it
+                queue_delay: Some(Duration::from_millis(102)),
             })
         );
     }
@@ -987,21 +995,22 @@ mod report_queue_delay_test {
     use crate::rtp_::TwccPacketId;
 
     #[test]
-    fn report_queue_delay_is_the_lowest_offset_above_the_30_s_minimum() {
+    fn report_queue_delay_is_the_newest_offset_above_the_30_s_minimum() {
         let t0 = Instant::now();
         let ms = |n: u64| t0 + Duration::from_millis(n);
         let rec = |id: u64, sent: u64, recv: Option<u64>, at: u64| {
             TwccSendRecord::test_new(TwccPacketId::new(id), ms(sent), 1000, ms(at), recv.map(ms))
         };
         let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(1000));
-        // One-way delays 20 and 30 ms: the lowest, 20 ms, is the window's minimum.
+        // One-way delays 20 and 30 ms: the lowest, 20 ms, is the window's minimum; the newest
+        // packet (received at 35 ms) is 10 ms above it.
         let (a, b) = (rec(1, 0, Some(20), 40), rec(2, 5, Some(35), 40));
         bwe.update([&a, &b].into_iter(), ms(40));
         assert_eq!(
             bwe.report_delivery.unwrap().queue_delay,
-            Some(Duration::ZERO)
+            Some(Duration::from_millis(10))
         );
-        // Lowest 70 ms (a lost packet does not count): 50 ms of queue.
+        // Newest 70 ms (a lost packet does not count): 50 ms of queue.
         let (c, d) = (rec(3, 100, Some(170), 200), rec(4, 105, None, 200));
         bwe.update([&c, &d].into_iter(), ms(200));
         assert_eq!(
