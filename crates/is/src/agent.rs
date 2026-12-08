@@ -43,6 +43,10 @@ pub struct IceAgent {
     /// process itself.
     ice_lite: bool,
 
+    /// How long a controlled ice-lite agent counts a USE-CANDIDATE as recent
+    /// ([`IceAgent::set_ice_lite_nomination_window`]; [`RECENT_NOMINATION`] by default).
+    lite_nomination_window: Duration,
+
     // The default limit of candidate pairs for the checklist set is 100,
     // but the value MUST be configurable.
     max_candidate_pairs: Option<usize>,
@@ -340,6 +344,7 @@ impl IceAgent {
         IceAgent {
             last_now: None,
             ice_lite: false,
+            lite_nomination_window: RECENT_NOMINATION,
             max_candidate_pairs: None,
             has_exceeded_max_candidate_pairs: false,
             local_credentials,
@@ -407,6 +412,17 @@ impl IceAgent {
     /// Default is disabled.
     pub fn set_ice_lite(&mut self, enabled: bool) {
         self.ice_lite = enabled;
+    }
+
+    /// How long a controlled ice-lite agent counts a USE-CANDIDATE as recent: among the pairs
+    /// nominated within this window it sends on the highest-priority one, so egress follows a
+    /// NAT rebinding once the old path's last nomination is this old.
+    ///
+    /// Defaults to 6s, twice str0m's maximum check interval. A shorter window follows a
+    /// rebinding sooner; it should stay above the controlling agent's check interval
+    /// (libWebRTC checks a lite peer's selected pair about every 2.5s).
+    pub fn set_ice_lite_nomination_window(&mut self, window: Duration) {
+        self.lite_nomination_window = window;
     }
 
     /// Set a new timing advance (Ta) value.
@@ -1376,7 +1392,7 @@ impl IceAgent {
 
     fn ice_lite_nomination_timeout(&self, now: Instant) -> Option<Instant> {
         let last = self.nominated_pair()?.remote_nomination_time()?;
-        let expiry = last + RECENT_NOMINATION;
+        let expiry = last + self.lite_nomination_window;
         if expiry <= now {
             return None;
         }
@@ -2036,10 +2052,11 @@ impl IceAgent {
         // Prefer recent nominations so a new path can take over even while the
         // peer still probes the old one. Preserve priority among recent pairs
         // and break ties by recency so a NAT port change can take effect.
+        let window = self.lite_nomination_window;
         let rank = |pair: &CandidatePair| {
             let last = pair.remote_nomination_time();
             match last {
-                Some(t) if now.saturating_duration_since(t) < RECENT_NOMINATION => {
+                Some(t) if now.saturating_duration_since(t) < window => {
                     (true, None, pair.prio(), last)
                 }
                 // Once all nominations are stale, keep favoring the last one.
@@ -3392,6 +3409,36 @@ mod test {
 
         // No further packets arrive until after the old nomination expires.
         let expires = start + Duration::from_secs(6);
+        let mut now = relay_nominated;
+        while now < expires {
+            let wake = agent.poll_timeout().unwrap();
+            assert!(wake > now);
+            assert!(wake <= expires, "missed the nomination expiry");
+            agent.handle_timeout(wake);
+            now = wake;
+        }
+        assert_eq!(nominated_sends(&mut agent), vec![ipv4_4()]);
+    }
+
+    #[test]
+    fn ice_lite_nomination_window_is_configurable() {
+        let (mut agent, peer) = ice_lite_agent_with_host_and_relay();
+        agent.set_ice_lite_nomination_window(Duration::from_secs(3));
+        let start = Instant::now();
+
+        peer.check(&mut agent, start, ipv4_3(), true);
+        agent.handle_timeout(start);
+        assert_eq!(nominated_sends(&mut agent), vec![ipv4_3()]);
+        while agent.poll_transmit().is_some() {}
+
+        let relay_nominated = start + Duration::from_secs(2);
+        peer.check(&mut agent, relay_nominated, ipv4_4(), true);
+        agent.handle_timeout(relay_nominated);
+        assert!(nominated_sends(&mut agent).is_empty());
+        while agent.poll_transmit().is_some() {}
+
+        // The host pair's nomination expires at 3 s, not 6 s.
+        let expires = start + Duration::from_secs(3);
         let mut now = relay_nominated;
         while now < expires {
             let wake = agent.poll_timeout().unwrap();

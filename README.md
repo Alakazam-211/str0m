@@ -50,6 +50,8 @@ Every option it adds is off by default.
 - `abebb3c3` `RtpWrite::resend_priority`: a resend of a packet written with it is kept when the
   RTX ratio cap clears the queued resends.
 - `7c82a1d7`, `4f77fe98` Test fixes for upstream API changes.
+- `RtcConfig::set_ice_lite_nomination_window` (`IceAgent::set_ice_lite_nomination_window`): how long
+  a controlled ice-lite agent counts a USE-CANDIDATE as recent; 6 s, upstream's value, unless set.
 
 It also carries one upstream contributor's commit ahead of its release: `2e93a54f`, NACK
 retransmission without RTX via in-band resend on the main SSRC, by Jury Jaraševič

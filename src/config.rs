@@ -37,6 +37,7 @@ pub struct RtcConfig {
     pub(crate) dtls_cert: Option<DtlsCert>,
     pub(crate) fingerprint_verification: bool,
     pub(crate) ice_lite: bool,
+    pub(crate) ice_lite_nomination_window: Option<Duration>,
     pub(crate) ice_local_preference: Option<IceLocalPreference>,
     pub(crate) initial_stun_rto: Option<Duration>,
     pub(crate) max_stun_rto: Option<Duration>,
@@ -153,6 +154,18 @@ impl RtcConfig {
     /// [1]: https://www.rfc-editor.org/rfc/rfc8445#page-13
     pub fn set_ice_lite(mut self, enabled: bool) -> Self {
         self.ice_lite = enabled;
+        self
+    }
+
+    /// In ice lite mode, how long a USE-CANDIDATE from the controlling agent counts as recent:
+    /// among the pairs nominated within this window the highest-priority one carries egress, so
+    /// egress follows a NAT rebinding once the old path's last nomination is this old.
+    ///
+    /// Defaults to 6s. A shorter window follows a rebinding sooner; keep it above the
+    /// controlling agent's check interval (libWebRTC checks a lite peer's selected pair about
+    /// every 2.5s).
+    pub fn set_ice_lite_nomination_window(mut self, window: Duration) -> Self {
+        self.ice_lite_nomination_window = Some(window);
         self
     }
 
@@ -1008,6 +1021,7 @@ impl Default for RtcConfig {
             dtls_cert: None,
             fingerprint_verification: true,
             ice_lite: false,
+            ice_lite_nomination_window: None,
             ice_local_preference: None,
             initial_stun_rto: None,
             max_stun_rto: None,

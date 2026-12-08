@@ -1261,6 +1261,9 @@ impl Rtc {
         if config.ice_lite {
             ice.set_ice_lite(config.ice_lite);
         }
+        if let Some(window) = config.ice_lite_nomination_window {
+            ice.set_ice_lite_nomination_window(window);
+        }
 
         if let Some(preference) = config.ice_local_preference {
             let policy = preference.0;
