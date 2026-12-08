@@ -99,6 +99,11 @@ impl RtxCache {
         self.packet_by_seq_no.get_mut(*seq_no)
     }
 
+    /// Whether packet `seq_no` is in the cache.
+    pub fn contains(&self, seq_no: SeqNo) -> bool {
+        self.packet_by_seq_no.contains(*seq_no)
+    }
+
     /// The bytes a cached packet was first sent with, if they were kept.
     pub fn sent_wire(&self, seq_no: SeqNo) -> Option<&SentWire> {
         self.packet_by_seq_no.get(*seq_no)?.wire.as_ref()
