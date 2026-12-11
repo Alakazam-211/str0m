@@ -103,6 +103,18 @@ impl<'a> Bwe<'a> {
         m.no_events();
     }
 
+    /// Hold the estimate at or above `floor` (a rate the application measured delivered by a
+    /// probe of its own) until it is cleared with `None`: the delay-based and loss-based
+    /// estimates and the loss controller's increase window are raised to it, and kept there
+    /// on every report, so the loss cap (about 1.5 x the acknowledged rate) does not take it
+    /// back before the acknowledged rate catches up. The RTT backoff still applies. The
+    /// application ends it. Off (`None`) by default.
+    pub fn set_estimate_floor(&mut self, floor: Option<Bitrate>, now: std::time::Instant) {
+        let mut m = self.0.mutate();
+        m.session.set_estimate_floor(floor, now);
+        m.no_events();
+    }
+
     /// Reset the BWE with a new init_bitrate
     ///
     /// This discards the current estimator state and starts estimation again

@@ -1505,6 +1505,13 @@ impl Session {
             .and_then(|bwe| bwe.sent_recent_bitrate(now))
     }
 
+    pub fn set_estimate_floor(&mut self, floor: Option<Bitrate>, now: Instant) {
+        if let Some(bwe) = self.bwe.as_mut() {
+            bwe.set_estimate_floor(floor, now);
+            self.configure_pacer();
+        }
+    }
+
     pub fn set_bwe_bitrate(&mut self, minimum: Bitrate, desired: Bitrate) {
         if let Some(bwe) = self.bwe.as_mut() {
             bwe.set_bitrate(minimum, desired);

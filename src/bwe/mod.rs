@@ -178,6 +178,18 @@ impl Bwe {
     pub fn minimum_bitrate(&self) -> Bitrate {
         self.minimum_bitrate
     }
+
+    /// [`api::Bwe::set_estimate_floor`]: the estimators are raised to the floor at once, and
+    /// the smoothed estimate restarts from it so the next estimate event carries it.
+    pub fn set_estimate_floor(&mut self, floor: Option<Bitrate>, now: Instant) {
+        self.bwe.estimate_floor = floor;
+        if floor.is_some() {
+            self.bwe.apply_floor(now);
+            if let Some(e) = self.bwe.last_estimate() {
+                self.smoother.restart(now, e);
+            }
+        }
+    }
 }
 
 struct SendSideBandwidthEstimator {
@@ -207,6 +219,8 @@ struct SendSideBandwidthEstimator {
     last_feedback: Option<Instant>,
     /// Loss-limited evidence turns stale without feedback (off by default).
     stale_loss_recovery: bool,
+    /// The application's estimate floor ([`api::Bwe::set_estimate_floor`]; `None` by default).
+    estimate_floor: Option<Bitrate>,
 }
 
 #[derive(Default)]
@@ -304,6 +318,7 @@ impl SendSideBandwidthEstimator {
             last_updated_estimate: None,
             last_feedback: None,
             stale_loss_recovery: false,
+            estimate_floor: None,
         }
     }
 
@@ -337,6 +352,28 @@ impl SendSideBandwidthEstimator {
 
     /// Record a packet from a TWCC report.
     pub fn update<'t>(&mut self, records: impl Iterator<Item = &'t TwccSendRecord>, now: Instant) {
+        self.update_estimators(records, now);
+        if self.estimate_floor.is_some() {
+            self.apply_floor(now);
+            self.propagate_estimate();
+        }
+    }
+
+    /// Raises the delay-based estimate, the loss-based estimate and the loss controller's
+    /// increase window to the application's floor.
+    fn apply_floor(&mut self, now: Instant) {
+        let Some(floor) = self.estimate_floor else {
+            return;
+        };
+        self.delay_controller.raise_to(floor, now);
+        self.loss_controller.raise_to(floor);
+    }
+
+    fn update_estimators<'t>(
+        &mut self,
+        records: impl Iterator<Item = &'t TwccSendRecord>,
+        now: Instant,
+    ) {
         let send_records: Vec<_> = records.collect();
         if send_records.is_empty() {
             return;
@@ -630,12 +667,17 @@ impl SendSideBandwidthEstimator {
             return Some(target);
         }
 
+        let floor = self.estimate_floor;
         let delay_estimate = self.delay_controller.last_estimate();
 
         let loss_result = self.loss_controller.loss_based_result();
+        let floored = |e: Option<Bitrate>| match (e, floor) {
+            (Some(e), Some(f)) => Some(e.max(f)),
+            (e, _) => e,
+        };
 
         // Only apply loss-based limiting when actively in a loss-limiting state
-        match loss_result.state {
+        floored(match loss_result.state {
             LossControllerState::DelayBased => {
                 // Loss controller defers to delay-based estimate
                 delay_estimate
@@ -649,7 +691,7 @@ impl SendSideBandwidthEstimator {
                     (None, None) => None,
                 }
             }
-        }
+        })
     }
 
     /// Start analyzing a probe cluster.
