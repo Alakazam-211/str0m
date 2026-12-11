@@ -96,11 +96,20 @@ impl<'a> Bwe<'a> {
     /// Pad up to `rate` while the application runs a probe of its own, even above the current
     /// estimate (the pacer otherwise pads at most to the estimate); `None` ends it. As all
     /// padding, none while the delay-based detector signals overuse and none without media.
-    /// Off (`None`) by default.
-    pub fn set_probe_padding(&mut self, rate: Option<Bitrate>) {
+    /// Off (`None`) by default. The packets sent from the start (`now` when it turns on) to the
+    /// end (`now` when it turns off) are the probe's span: [`Bwe::padded_delivery`].
+    pub fn set_probe_padding(&mut self, rate: Option<Bitrate>, now: std::time::Instant) {
         let mut m = self.0.mutate();
-        m.session.set_probe_padding(rate);
+        m.session.set_probe_padding(rate, now);
         m.no_events();
+    }
+
+    /// What the remote received of the packets sent during the last probe span
+    /// ([`Bwe::set_probe_padding`]), from the TWCC reports so far: bytes and packets reported
+    /// received and the span of their remote receive times; complete once a report covered a
+    /// packet sent after the span ended. `None` before the first span.
+    pub fn padded_delivery(&self) -> Option<PaddedDelivery> {
+        self.0.session.padded_delivery()
     }
 
     /// Hold the estimate at or above `floor` (a rate the application measured delivered by a
@@ -179,6 +188,20 @@ impl<'a> Bwe<'a> {
     pub fn is_overusing(&self) -> Option<bool> {
         self.0.session.is_overusing()
     }
+}
+
+/// What the remote received of a probe span's packets ([`Bwe::padded_delivery`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaddedDelivery {
+    /// Bytes of the span's packets reported received.
+    pub bytes: u64,
+    /// The span's packets reported received.
+    pub packets: u64,
+    /// From the first to the last remote receive time of those packets.
+    pub recv_span: Duration,
+    /// A report covered a packet sent after the span ended: the span's figures are final
+    /// (late reports of its packets may still add to them).
+    pub complete: bool,
 }
 
 /// The unsmoothed estimate and its parts ([`Bwe::raw_estimate`]).

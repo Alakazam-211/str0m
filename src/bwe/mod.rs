@@ -179,6 +179,41 @@ impl Bwe {
         self.minimum_bitrate
     }
 
+    /// The probe span starts ([`api::Bwe::set_probe_padding`]).
+    pub fn padded_span_start(&mut self, now: Instant) {
+        self.bwe.padded = Some(PaddedSpan {
+            start: now,
+            end: None,
+            bytes: 0,
+            packets: 0,
+            first_recv: None,
+            last_recv: None,
+            complete: false,
+        });
+    }
+
+    /// The probe span ends.
+    pub fn padded_span_end(&mut self, now: Instant) {
+        if let Some(p) = &mut self.bwe.padded {
+            p.end.get_or_insert(now);
+        }
+    }
+
+    /// [`api::Bwe::padded_delivery`].
+    pub fn padded_delivery(&self) -> Option<api::PaddedDelivery> {
+        let p = self.bwe.padded.as_ref()?;
+        let recv_span = match (p.first_recv, p.last_recv) {
+            (Some(a), Some(b)) => b.saturating_duration_since(a),
+            _ => Duration::ZERO,
+        };
+        Some(api::PaddedDelivery {
+            bytes: p.bytes,
+            packets: p.packets,
+            recv_span,
+            complete: p.complete,
+        })
+    }
+
     /// [`api::Bwe::set_estimate_floor`]: the estimators are raised to the floor at once, and
     /// the smoothed estimate restarts from it so the next estimate event carries it.
     pub fn set_estimate_floor(&mut self, floor: Option<Bitrate>, now: Instant) {
@@ -190,6 +225,19 @@ impl Bwe {
             }
         }
     }
+}
+
+/// The packets sent during an application's probe span and what of them was reported received
+/// ([`api::Bwe::padded_delivery`]).
+#[derive(Debug, Clone, Copy)]
+struct PaddedSpan {
+    start: Instant,
+    end: Option<Instant>,
+    bytes: u64,
+    packets: u64,
+    first_recv: Option<Instant>,
+    last_recv: Option<Instant>,
+    complete: bool,
 }
 
 struct SendSideBandwidthEstimator {
@@ -221,6 +269,8 @@ struct SendSideBandwidthEstimator {
     stale_loss_recovery: bool,
     /// The application's estimate floor ([`api::Bwe::set_estimate_floor`]; `None` by default).
     estimate_floor: Option<Bitrate>,
+    /// The application's last probe span ([`api::Bwe::padded_delivery`]).
+    padded: Option<PaddedSpan>,
 }
 
 #[derive(Default)]
@@ -319,6 +369,7 @@ impl SendSideBandwidthEstimator {
             last_feedback: None,
             stale_loss_recovery: false,
             estimate_floor: None,
+            padded: None,
         }
     }
 
@@ -410,6 +461,24 @@ impl SendSideBandwidthEstimator {
         let (mut acked_bytes, mut sent_bytes) = (0_u64, 0_u64);
         let mut acked_count = 0_u64;
         let (mut first_acked, mut first_sent) = (0_u64, 0_u64);
+        if let Some(p) = &mut self.padded {
+            for record in send_records.iter() {
+                let sent = record.local_send_time();
+                if sent < p.start {
+                    continue;
+                }
+                if p.end.is_some_and(|e| sent >= e) {
+                    p.complete = true;
+                    continue;
+                }
+                if let Some(recv) = record.remote_recv_time() {
+                    p.bytes += record.size() as u64;
+                    p.packets += 1;
+                    p.first_recv = Some(p.first_recv.map_or(recv, |f| f.min(recv)));
+                    p.last_recv = Some(p.last_recv.map_or(recv, |l| l.max(recv)));
+                }
+            }
+        }
         for record in send_records.iter() {
             let received = record.remote_recv_time().is_some();
             // A late packet was counted sent (and lost) by the report that had it lost: now it
