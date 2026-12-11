@@ -176,6 +176,20 @@ impl LossController {
         self.bandwidth_estimate = bandwidth_estimate;
     }
 
+    /// Raises the loss-based estimate and the increase window to `rate` if they are below (an
+    /// application floor).
+    pub fn raise_to(&mut self, rate: Bitrate) {
+        if self.current_estimate.loss_limited_bandwidth < rate {
+            self.current_estimate.loss_limited_bandwidth = rate;
+        }
+        if self.bandwidth_estimate < rate {
+            self.bandwidth_estimate = rate;
+        }
+        if self.bandwidth_limit_in_current_window < rate {
+            self.bandwidth_limit_in_current_window = rate;
+        }
+    }
+
     /// Update the acknowledged bitrate based on TWCC feedback.
     pub fn set_acknowledged_bitrate(&mut self, acknowledged_bitrate: Bitrate) {
         self.acknowledged_bitrate = acknowledged_bitrate;

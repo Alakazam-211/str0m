@@ -27,6 +27,13 @@ impl EstimateSmoother {
     }
 
     /// Record a new estimate and update the smoothed average.
+    /// Starts over from `estimate` (an application floor): the next poll emits it.
+    pub fn restart(&mut self, now: Instant, estimate: Bitrate) {
+        self.estimates.clear();
+        self.estimates.push_back((now, estimate));
+        self.maybe_emit = true;
+    }
+
     pub fn record(&mut self, now: Instant, estimate: Bitrate) {
         // Did value change from previous?
         let do_update = self.estimates.back().map(|b| b.1) != Some(estimate);

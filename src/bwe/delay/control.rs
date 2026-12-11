@@ -138,6 +138,16 @@ impl DelayController {
         );
     }
 
+    /// Raises the estimate to `rate` if it is below (an application floor), as a probe result
+    /// would: the rate control state is left as it is.
+    pub fn raise_to(&mut self, rate: Bitrate, now: Instant) {
+        if self.last_estimate.is_some_and(|e| e >= rate) {
+            return;
+        }
+        self.rate_control.set_probe_result(rate, now);
+        self.last_estimate = Some(self.rate_control.estimated_bitrate());
+    }
+
     /// Get the latest estimate.
     pub fn last_estimate(&self) -> Option<Bitrate> {
         self.last_estimate
