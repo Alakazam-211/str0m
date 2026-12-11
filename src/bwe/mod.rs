@@ -199,6 +199,11 @@ impl Bwe {
 
     /// [`api::Bwe::set_estimate_floor`]: the estimators are raised to the floor at once, and
     /// the smoothed estimate restarts from it so the next estimate event carries it.
+    /// Diagnostics: the delay-based estimate's large drops so far, drained.
+    pub fn diag_delay_drops(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.bwe.diag_delay_drops)
+    }
+
     pub fn set_estimate_floor(&mut self, floor: Option<Bitrate>, now: Instant) {
         self.bwe.estimate_floor = floor;
         if floor.is_some() {
@@ -239,6 +244,8 @@ struct SendSideBandwidthEstimator {
     stale_loss_recovery: bool,
     /// The application's estimate floor ([`api::Bwe::set_estimate_floor`]; `None` by default).
     estimate_floor: Option<Bitrate>,
+    /// Diagnostics: every drop of the delay-based estimate to under 70 % in one step.
+    diag_delay_drops: Vec<String>,
     /// Diagnostics: when a TWCC report last had a lost packet.
     last_loss_at: Option<Instant>,
     /// Diagnostics only, never for release: the estimate ignores the loss controller.
@@ -341,6 +348,7 @@ impl SendSideBandwidthEstimator {
             last_feedback: None,
             stale_loss_recovery: false,
             estimate_floor: None,
+            diag_delay_drops: Vec::new(),
             last_loss_at: None,
             diag_delay_only: false,
         }
@@ -381,6 +389,34 @@ impl SendSideBandwidthEstimator {
             self.apply_floor(now);
             self.propagate_estimate();
         }
+    }
+
+    /// Diagnostics: a drop of the delay-based estimate to under 70 % in one step, with what
+    /// set it.
+    fn diag_delay_note(
+        &mut self,
+        src: &str,
+        before: Option<Bitrate>,
+        acked_used: Option<Bitrate>,
+        probe: Option<Bitrate>,
+        now: Instant,
+    ) {
+        let (Some(b), Some(a)) = (before, self.delay_controller.last_estimate()) else {
+            return;
+        };
+        if a.as_f64() >= b.as_f64() * 0.7 {
+            return;
+        }
+        let (hyp, (trend, modified, threshold, n)) = self.delay_controller.diag_trend();
+        let k = |x: Option<Bitrate>| x.map_or(-1, |v| (v.as_u64() / 1000) as i64);
+        self.diag_delay_drops.push(format!(
+            "{now:?} {src} {} -> {} acked_used {} acked_recent500 {} probe {} hypothesis {hyp:?} trend {trend:.5} modified {modified:.2} threshold {threshold:.2} variations {n}",
+            k(Some(b)),
+            k(Some(a)),
+            k(acked_used),
+            k(self.acked_recent.bitrate()),
+            k(probe),
+        ));
     }
 
     /// Raises the delay-based estimate, the loss-based estimate and the loss controller's
@@ -495,9 +531,11 @@ impl SendSideBandwidthEstimator {
         let is_probe_result = probe_result.is_some();
 
         // Update delay controller with the latest probe result
+        let diag_before = self.delay_controller.last_estimate();
         let maybe_estimate =
             self.delay_controller
                 .update(&acked_packets, acked_bitrate, probe_result, now);
+        self.diag_delay_note("report", diag_before, acked_bitrate, probe_result, now);
 
         let Some(delay_estimate) = maybe_estimate else {
             return;
@@ -559,8 +597,10 @@ impl SendSideBandwidthEstimator {
         now: Instant,
     ) -> Option<ProbeClusterConfig> {
         let current_target = self.last_estimate();
-        self.delay_controller
-            .handle_timeout(self.acked_bitrate_estimator.current_estimate(), now);
+        let diag_before = self.delay_controller.last_estimate();
+        let diag_acked = self.acked_bitrate_estimator.current_estimate();
+        self.delay_controller.handle_timeout(diag_acked, now);
+        self.diag_delay_note("timeout", diag_before, diag_acked, None, now);
 
         self.rtt_backoff
             .update(now, current_target, self.delay_controller.last_estimate());

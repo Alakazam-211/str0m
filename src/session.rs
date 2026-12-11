@@ -1515,6 +1515,13 @@ impl Session {
             .and_then(|bwe| bwe.sent_recent_bitrate(now))
     }
 
+    pub fn diag_delay_drops(&mut self) -> Vec<String> {
+        self.bwe
+            .as_mut()
+            .map(|b| b.diag_delay_drops())
+            .unwrap_or_default()
+    }
+
     pub fn set_estimate_floor(&mut self, floor: Option<Bitrate>, now: Instant) {
         if let Some(bwe) = self.bwe.as_mut() {
             bwe.set_estimate_floor(floor, now);

@@ -115,6 +115,13 @@ impl<'a> Bwe<'a> {
         m.no_events();
     }
 
+    /// Diagnostics only, never for release: every drop of the delay-based estimate to under
+    /// 70 % in one step since the last call, with the acknowledged rate it used and the
+    /// detector's state.
+    pub fn diag_delay_drops(&mut self) -> Vec<String> {
+        self.0.session.diag_delay_drops()
+    }
+
     /// Reset the BWE with a new init_bitrate
     ///
     /// This discards the current estimator state and starts estimation again

@@ -148,6 +148,15 @@ impl DelayController {
         self.last_estimate = Some(self.rate_control.estimated_bitrate());
     }
 
+    /// Diagnostics: the trendline's hypothesis and last (trend, modified trend, threshold,
+    /// delay variations).
+    pub fn diag_trend(&self) -> (BandwidthUsage, (f64, f64, f64, usize)) {
+        (
+            self.trendline_estimator.hypothesis(),
+            self.trendline_estimator.diag_last,
+        )
+    }
+
     /// Get the latest estimate.
     pub fn last_estimate(&self) -> Option<Bitrate> {
         self.last_estimate
