@@ -93,6 +93,16 @@ impl<'a> Bwe<'a> {
         m.no_events();
     }
 
+    /// Pad up to `rate` while the application runs a probe of its own, even above the current
+    /// estimate (the pacer otherwise pads at most to the estimate); `None` ends it. As all
+    /// padding, none while the delay-based detector signals overuse and none without media.
+    /// Off (`None`) by default.
+    pub fn set_probe_padding(&mut self, rate: Option<Bitrate>) {
+        let mut m = self.0.mutate();
+        m.session.set_probe_padding(rate);
+        m.no_events();
+    }
+
     /// Reset the BWE with a new init_bitrate
     ///
     /// This discards the current estimator state and starts estimation again

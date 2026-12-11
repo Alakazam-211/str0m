@@ -116,6 +116,9 @@ pub(crate) struct Session {
     /// A pacer for sending RTP at specific rate.
     pacer: PacerImpl,
     pacer_control: PacerControl,
+    /// The rate the application asked to pad up to for a probe it runs
+    /// ([`crate::bwe::Bwe::set_probe_padding`]); `None` outside one.
+    probe_padding: Option<Bitrate>,
 
     // temporary buffer when getting the next (unencrypted) RTP packet from Media line.
     poll_packet_buf: Vec<u8>,
@@ -237,6 +240,7 @@ impl Session {
             enable_twcc_feedback: false,
             pacer,
             pacer_control: PacerControl::new(),
+            probe_padding: None,
             poll_packet_buf: vec![0; 2000],
             recycled: Vec::new(),
             pending_packet: None,
@@ -1552,8 +1556,24 @@ impl Session {
             self.pacer_control
                 .calculate(has_active_media, current_estimate, is_overuse, minimum);
 
-        self.pacer.set_padding_rate(result.padding_rate);
-        self.pacer.set_pacing_rate(result.pacing_rate);
+        let (mut padding, mut pacing) = (result.padding_rate, result.pacing_rate);
+        // A probe the application declared pads to its rate even above the estimate; as all
+        // padding, never during overuse and never without media.
+        if let Some(rate) = self.probe_padding
+            && has_active_media
+            && !is_overuse
+            && rate > padding
+        {
+            padding = rate;
+            pacing = pacing.max(rate);
+        }
+        self.pacer.set_padding_rate(padding);
+        self.pacer.set_pacing_rate(pacing);
+    }
+
+    pub fn set_probe_padding(&mut self, rate: Option<Bitrate>) {
+        self.probe_padding = rate;
+        self.configure_pacer();
     }
 
     fn has_active_outgoing_media(&self) -> bool {
