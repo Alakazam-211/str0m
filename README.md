@@ -68,7 +68,9 @@ Every option it adds is off by default.
 - `Bwe::set_probe_padding` (`9b016e2d`): while the application runs a probe of its own, the pacer
   pads up to the declared rate even above the estimate (none during overuse or without media),
   and `Bwe::set_estimate_floor` (`7ff56223`): the estimate is held at or above a rate the
-  application measured delivered, until it clears it (Sew #42); both off by default.
+  application measured delivered, until it clears it (Sew #42); both off by default; and
+  `Bwe::padded_delivery`: what the remote received of the packets sent during the last probe
+  span (bytes, packets, the span of their remote receive times; read only).
 - `7c82a1d7`, `4f77fe98` Test fixes for upstream API changes.
 - `RtcConfig::set_ice_lite_nomination_window` (`IceAgent::set_ice_lite_nomination_window`): how long
   a controlled ice-lite agent counts a USE-CANDIDATE as recent; 6 s, upstream's value, unless set.

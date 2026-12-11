@@ -1578,9 +1578,20 @@ impl Session {
         self.pacer.set_pacing_rate(pacing);
     }
 
-    pub fn set_probe_padding(&mut self, rate: Option<Bitrate>) {
+    pub fn set_probe_padding(&mut self, rate: Option<Bitrate>, now: Instant) {
+        if let Some(bwe) = self.bwe.as_mut() {
+            match (self.probe_padding, rate) {
+                (None, Some(_)) => bwe.padded_span_start(now),
+                (Some(_), None) => bwe.padded_span_end(now),
+                _ => {}
+            }
+        }
         self.probe_padding = rate;
         self.configure_pacer();
+    }
+
+    pub fn padded_delivery(&self) -> Option<crate::bwe::PaddedDelivery> {
+        self.bwe.as_ref().and_then(|b| b.padded_delivery())
     }
 
     fn has_active_outgoing_media(&self) -> bool {
