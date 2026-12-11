@@ -463,6 +463,13 @@ impl SendSideBandwidthEstimator {
             }
         }
 
+        for d in std::mem::take(&mut self.probe_estimator.diag_results) {
+            self.diag_delay_drops.push(format!(
+                "{now:?} probe-result {d} applied {:?}",
+                latest_probe_result.map(|b| b.as_u64() / 1000)
+            ));
+        }
+
         let mut acked_packets = vec![];
 
         let mut count = 0;

@@ -53,6 +53,9 @@ pub struct ProbeEstimator {
 
     /// Clusters that were updated in the last call to `update`.
     did_update: VecDeque<TwccClusterId>,
+
+    /// Diagnostics: one line per probe result returned.
+    pub(crate) diag_results: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -91,6 +94,7 @@ impl ProbeEstimator {
         Self {
             states: VecDeque::new(),
             did_update: VecDeque::with_capacity(10),
+            diag_results: Vec::new(),
         }
     }
 
@@ -171,10 +175,15 @@ impl ProbeEstimator {
             }
         }
 
-        self.did_update
+        let results: Vec<_> = self
+            .did_update
             .iter()
             .filter_map(|cluster| self.states.iter().find(|s| s.config.cluster() == *cluster))
-            .filter_map(|s| s.calculate_bitrate())
+            .filter_map(|s| s.calculate_bitrate().map(|r| (r, s.diag_describe())))
+            .collect();
+        self.diag_results
+            .extend(results.iter().map(|(_, d)| d.clone()));
+        results.into_iter().map(|(r, _)| r)
     }
 
     /// Mark the probe as ended.
@@ -281,6 +290,25 @@ impl ProbeEstimatorState {
         self.packet_count += 1;
 
         true
+    }
+
+    /// Diagnostics: the cluster's kind, target and measurements.
+    fn diag_describe(&self) -> String {
+        let iv = |a: Option<Instant>, b: Option<Instant>| match (a, b) {
+            (Some(a), Some(b)) => b.saturating_duration_since(a).as_secs_f64() * 1000.0,
+            _ => -1.0,
+        };
+        format!(
+            "cluster {:?} kind {:?} target {} packets {} min_packets {} bytes {} send_ms {:.1} recv_ms {:.1}",
+            self.config.cluster(),
+            self.config.diag_kind(),
+            self.config.target_bitrate().as_u64() / 1000,
+            self.packet_count,
+            self.config.min_packet_count(),
+            self.total_bytes.as_bytes_usize(),
+            iv(self.first_send_time, self.last_send_time),
+            iv(self.first_recv_time, self.last_recv_time),
+        )
     }
 
     fn calculate_bitrate(&self) -> Option<(ProbeClusterConfig, Bitrate)> {

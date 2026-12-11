@@ -119,6 +119,11 @@ impl ProbeClusterConfig {
         self.kind.is_alr()
     }
 
+    /// Diagnostics: the kind of probe.
+    pub(crate) fn diag_kind(&self) -> ProbeKind {
+        self.kind
+    }
+
     /// Get the probe cluster ID.
     pub fn cluster(&self) -> TwccClusterId {
         self.cluster
