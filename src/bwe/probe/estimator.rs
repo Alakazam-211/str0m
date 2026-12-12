@@ -53,6 +53,12 @@ pub struct ProbeEstimator {
 
     /// Clusters that were updated in the last call to `update`.
     did_update: VecDeque<TwccClusterId>,
+
+    /// The probe-result guard ([`crate::bwe::Bwe::set_probe_result_guard`]): a result whose
+    /// largest single gap between arrivals is at least this share of the cluster's arrival span
+    /// is not returned, and no later result undercuts an earlier one of the same cluster. `None`
+    /// (off) by default.
+    pub(crate) gap_share_max: Option<f64>,
 }
 
 #[derive(Debug)]
@@ -84,6 +90,12 @@ struct ProbeEstimatorState {
     total_bytes: DataSize,
     /// Number of packets included in this probe (received packets only).
     packet_count: usize,
+
+    /// The remote receive times of the included packets (the probe-result guard).
+    recv_times: Vec<Instant>,
+
+    /// The highest result returned for this cluster (the probe-result guard).
+    best_result: Option<Bitrate>,
 }
 
 impl ProbeEstimator {
@@ -91,6 +103,7 @@ impl ProbeEstimator {
         Self {
             states: VecDeque::new(),
             did_update: VecDeque::with_capacity(10),
+            gap_share_max: None,
         }
     }
 
@@ -141,7 +154,7 @@ impl ProbeEstimator {
     pub fn update<'t>(
         &mut self,
         records: impl Iterator<Item = &'t TwccSendRecord>,
-    ) -> impl Iterator<Item = (ProbeClusterConfig, Bitrate)> + '_ {
+    ) -> impl Iterator<Item = (ProbeClusterConfig, Bitrate, usize)> + '_ {
         // Keep track of which clusters were updated in this call.
         self.did_update.clear();
 
@@ -171,10 +184,32 @@ impl ProbeEstimator {
             }
         }
 
-        self.did_update
-            .iter()
-            .filter_map(|cluster| self.states.iter().find(|s| s.config.cluster() == *cluster))
-            .filter_map(|s| s.calculate_bitrate())
+        let gap_share_max = self.gap_share_max;
+        let states = &mut self.states;
+        let mut out = Vec::new();
+        for cluster in self.did_update.iter() {
+            let Some(s) = states.iter_mut().find(|s| s.config.cluster() == *cluster) else {
+                continue;
+            };
+            let Some((config, rate)) = s.calculate_bitrate() else {
+                continue;
+            };
+            if let Some(max) = gap_share_max {
+                // One gap holding most of the arrival span is a late packet (an in-band resend
+                // of a lost packet carries the original's sequence number, so its arrival is
+                // taken as the original's), not a slower link, which spaces every packet out.
+                if s.gap_share() >= max {
+                    continue;
+                }
+                // A later result of the same cluster never undercuts an earlier one.
+                if s.best_result.is_some_and(|b| rate < b) {
+                    continue;
+                }
+                s.best_result = Some(rate);
+            }
+            out.push((config, rate, s.packet_count));
+        }
+        out.into_iter()
     }
 
     /// Mark the probe as ended.
@@ -245,7 +280,28 @@ impl ProbeEstimatorState {
             size_first_receive: DataSize::ZERO,
             total_bytes: DataSize::ZERO,
             packet_count: 0,
+            recv_times: Vec::new(),
+            best_result: None,
         }
+    }
+
+    /// The largest single gap between consecutive arrivals as a share of the arrival span (0
+    /// with fewer than three packets or no span).
+    fn gap_share(&self) -> f64 {
+        if self.recv_times.len() < 3 {
+            return 0.0;
+        }
+        let mut t = self.recv_times.clone();
+        t.sort();
+        let span = t[t.len() - 1].saturating_duration_since(t[0]).as_secs_f64();
+        if span <= 0.0 {
+            return 0.0;
+        }
+        let gap = t
+            .windows(2)
+            .map(|w| w[1].saturating_duration_since(w[0]).as_secs_f64())
+            .fold(0.0, f64::max);
+        gap / span
     }
 
     fn update(&mut self, record: &TwccSendRecord) -> bool {
@@ -279,6 +335,7 @@ impl ProbeEstimatorState {
 
         self.total_bytes += packet_size;
         self.packet_count += 1;
+        self.recv_times.push(recv_time);
 
         true
     }

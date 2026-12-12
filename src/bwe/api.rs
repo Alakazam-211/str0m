@@ -93,6 +93,24 @@ impl<'a> Bwe<'a> {
         m.no_events();
     }
 
+    /// The probe-result guard, off (`None`, `None`) by default. With `gap_share_max`, a probe
+    /// cluster's result is not applied when the largest single gap between consecutive
+    /// arrivals is at least that share of the cluster's arrival span (a late packet, such as an
+    /// in-band resend of a lost packet that carries the original's sequence number, rather than
+    /// a slower link, which spaces every packet out), and a later result of a cluster never
+    /// undercuts an earlier one. With `min_packets_to_lower`, a result under the current
+    /// estimate needs at least that many packets received.
+    pub fn set_probe_result_guard(
+        &mut self,
+        gap_share_max: Option<f64>,
+        min_packets_to_lower: Option<usize>,
+    ) {
+        let mut m = self.0.mutate();
+        m.session
+            .set_probe_result_guard(gap_share_max, min_packets_to_lower);
+        m.no_events();
+    }
+
     /// Reset the BWE with a new init_bitrate
     ///
     /// This discards the current estimator state and starts estimation again

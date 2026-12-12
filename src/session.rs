@@ -1508,6 +1508,16 @@ impl Session {
         }
     }
 
+    pub fn set_probe_result_guard(
+        &mut self,
+        gap_share_max: Option<f64>,
+        min_packets_to_lower: Option<usize>,
+    ) {
+        if let Some(bwe) = self.bwe.as_mut() {
+            bwe.set_probe_result_guard(gap_share_max, min_packets_to_lower);
+        }
+    }
+
     pub fn reset_bwe(&mut self, init_bitrate: Bitrate) {
         if let Some(bwe) = self.bwe.as_mut() {
             bwe.reset(init_bitrate);
