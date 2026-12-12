@@ -258,6 +258,7 @@ impl ProbeEstimatorState {
             size_first_receive: DataSize::ZERO,
             total_bytes: DataSize::ZERO,
             packet_count: 0,
+            diag_packets: Vec::new(),
         }
     }
 
