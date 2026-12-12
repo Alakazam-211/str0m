@@ -59,6 +59,10 @@ pub struct ProbeEstimator {
     /// is not returned, and no later result undercuts an earlier one of the same cluster. `None`
     /// (off) by default.
     pub(crate) gap_share_max: Option<f64>,
+
+    /// The estimate before the results of the current update (the guard only judges results
+    /// that would lower it).
+    pub(crate) current_estimate: Option<Bitrate>,
 }
 
 #[derive(Debug)]
@@ -104,6 +108,7 @@ impl ProbeEstimator {
             states: VecDeque::new(),
             did_update: VecDeque::with_capacity(10),
             gap_share_max: None,
+            current_estimate: None,
         }
     }
 
@@ -185,6 +190,7 @@ impl ProbeEstimator {
         }
 
         let gap_share_max = self.gap_share_max;
+        let current = self.current_estimate;
         let states = &mut self.states;
         let mut out = Vec::new();
         for cluster in self.did_update.iter() {
@@ -194,7 +200,12 @@ impl ProbeEstimator {
             let Some((config, rate)) = s.calculate_bitrate() else {
                 continue;
             };
-            if let Some(max) = gap_share_max {
+            let best = s.best_result;
+            s.best_result = Some(best.map_or(rate, |b| b.max(rate)));
+            // The guard judges only a result that would lower the estimate.
+            if let Some(max) = gap_share_max
+                && current.is_some_and(|c| rate < c)
+            {
                 // One gap holding most of the arrival span is a late packet (an in-band resend
                 // of a lost packet carries the original's sequence number, so its arrival is
                 // taken as the original's), not a slower link, which spaces every packet out.
@@ -202,10 +213,9 @@ impl ProbeEstimator {
                     continue;
                 }
                 // A later result of the same cluster never undercuts an earlier one.
-                if s.best_result.is_some_and(|b| rate < b) {
+                if best.is_some_and(|b| rate < b) {
                     continue;
                 }
-                s.best_result = Some(rate);
             }
             out.push((config, rate, s.packet_count));
         }
