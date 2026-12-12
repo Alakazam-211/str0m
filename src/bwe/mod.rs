@@ -362,6 +362,7 @@ impl SendSideBandwidthEstimator {
         // Feed records to probe estimator for analysis and process any new probe results
         let mut latest_probe_result = None;
         let min_packets_to_lower = self.probe_min_packets_to_lower;
+        self.probe_estimator.current_estimate = current_target;
         for (config, bitrate, packets) in self.probe_estimator.update(send_records.iter().copied())
         {
             // The probe-result guard: a result that lowers the estimate needs this many packets.

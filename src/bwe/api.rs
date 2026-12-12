@@ -93,7 +93,8 @@ impl<'a> Bwe<'a> {
         m.no_events();
     }
 
-    /// The probe-result guard, off (`None`, `None`) by default. With `gap_share_max`, a probe
+    /// The probe-result guard, off (`None`, `None`) by default; it judges only a result under
+    /// the current estimate. With `gap_share_max`, a probe
     /// cluster's result is not applied when the largest single gap between consecutive
     /// arrivals is at least that share of the cluster's arrival span (a late packet, such as an
     /// in-band resend of a lost packet that carries the original's sequence number, rather than
