@@ -108,6 +108,16 @@ impl Bwe {
         self.bwe.stale_loss_recovery = enabled;
     }
 
+    /// [`api::Bwe::set_probe_result_guard`].
+    pub fn set_probe_result_guard(
+        &mut self,
+        gap_share_max: Option<f64>,
+        min_packets_to_lower: Option<usize>,
+    ) {
+        self.bwe.probe_estimator.gap_share_max = gap_share_max;
+        self.bwe.probe_min_packets_to_lower = min_packets_to_lower;
+    }
+
     pub fn update<'t>(
         &mut self,
         records: impl Iterator<Item = &'t crate::rtp_::TwccSendRecord>,
@@ -271,6 +281,9 @@ struct SendSideBandwidthEstimator {
     estimate_floor: Option<Bitrate>,
     /// The application's last probe span ([`api::Bwe::padded_delivery`]).
     padded: Option<PaddedSpan>,
+    /// The probe-result guard's minimum packet count for a result that lowers the estimate
+    /// ([`api::Bwe::set_probe_result_guard`]; `None` by default).
+    probe_min_packets_to_lower: Option<usize>,
 }
 
 #[derive(Default)]
@@ -370,6 +383,7 @@ impl SendSideBandwidthEstimator {
             stale_loss_recovery: false,
             estimate_floor: None,
             padded: None,
+            probe_min_packets_to_lower: None,
         }
     }
 
@@ -435,7 +449,15 @@ impl SendSideBandwidthEstimator {
 
         // Feed records to probe estimator for analysis and process any new probe results
         let mut latest_probe_result = None;
-        for (config, bitrate) in self.probe_estimator.update(send_records.iter().copied()) {
+        let min_packets_to_lower = self.probe_min_packets_to_lower;
+        for (config, bitrate, packets) in self.probe_estimator.update(send_records.iter().copied())
+        {
+            // The probe-result guard: a result that lowers the estimate needs this many packets.
+            if min_packets_to_lower.is_some_and(|m| packets < m)
+                && current_target.is_some_and(|t| bitrate < t)
+            {
+                continue;
+            }
             // A cluster whose target the desired-bitrate cap brought below the estimate cannot
             // show that the link carries that estimate: a result below it is no evidence of a
             // lower capacity and is not applied. Delay- and loss-based decreases still lower
@@ -783,8 +805,12 @@ impl SendSideBandwidthEstimator {
 
     pub fn reset(&mut self, init_bitrate: Bitrate) {
         let stale_loss_recovery = self.stale_loss_recovery;
+        let min_packets = self.probe_min_packets_to_lower;
+        let gap_share_max = self.probe_estimator.gap_share_max;
         *self = Self::new(init_bitrate);
         self.stale_loss_recovery = stale_loss_recovery;
+        self.probe_min_packets_to_lower = min_packets;
+        self.probe_estimator.gap_share_max = gap_share_max;
     }
 }
 
