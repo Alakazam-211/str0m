@@ -146,6 +146,11 @@ impl Bwe {
         self.bwe.diag_report_delays
     }
 
+    /// Diagnostics: the delay detector's hypothesis.
+    pub fn diag_detector(&self) -> String {
+        self.bwe.delay_controller.diag_hypothesis()
+    }
+
     pub fn loss_debug(&self, now: Instant) -> String {
         format!(
             "{} last_loss_age_ms {} estimate {:?}",

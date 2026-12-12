@@ -1495,6 +1495,10 @@ impl Session {
         self.twcc_tx_register.diag_uncovered_age(now)
     }
 
+    pub fn diag_detector(&self) -> Option<String> {
+        self.bwe.as_ref().map(|b| b.diag_detector())
+    }
+
     pub fn diag_report_delays(&self) -> Option<(Duration, Duration, Duration)> {
         self.bwe.as_ref().and_then(|b| b.diag_report_delays())
     }

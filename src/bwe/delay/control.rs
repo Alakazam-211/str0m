@@ -147,6 +147,11 @@ impl DelayController {
     ///
     /// This is useful for gating behaviors (like probing) that would otherwise
     /// re-excite the system while we're already congested.
+    /// Diagnostics: the detector's current hypothesis.
+    pub(crate) fn diag_hypothesis(&self) -> String {
+        format!("{}", self.trendline_estimator.hypothesis())
+    }
+
     pub fn is_overusing(&self) -> bool {
         self.trendline_estimator.hypothesis() == BandwidthUsage::Overuse
     }

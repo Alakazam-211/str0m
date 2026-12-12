@@ -139,6 +139,12 @@ impl<'a> Bwe<'a> {
     }
 
     /// Diagnostics only: the last report's lowest, median and newest-packet queue delay.
+    /// Diagnostics only, never for release: the delay detector's hypothesis.
+    pub fn diag_detector(&self) -> Option<String> {
+        self.0.session.diag_detector()
+    }
+
+    /// Diagnostics only, never for release: the last report's delays.
     pub fn diag_report_delays(&self) -> Option<(Duration, Duration, Duration)> {
         self.0.session.diag_report_delays()
     }

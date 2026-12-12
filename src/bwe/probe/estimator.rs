@@ -198,6 +198,7 @@ impl ProbeEstimator {
         let gap_share_max = self.gap_share_max;
         let current = self.current_estimate;
         let states = &mut self.states;
+        let diag = &mut self.diag_results;
         let mut out = Vec::new();
         for cluster in self.did_update.iter() {
             let Some(s) = states.iter_mut().find(|s| s.config.cluster() == *cluster) else {
@@ -208,33 +209,31 @@ impl ProbeEstimator {
             };
             let best = s.best_result;
             s.best_result = Some(best.map_or(rate, |b| b.max(rate)));
-            // The guard judges only a result that would lower the estimate.
-            if let Some(max) = gap_share_max
-                && current.is_some_and(|c| rate < c)
-            {
-                // One gap holding most of the arrival span is a late packet (an in-band resend
-                // of a lost packet carries the original's sequence number, so its arrival is
-                // taken as the original's), not a slower link, which spaces every packet out.
-                if s.gap_share() >= max {
-                    continue;
-                }
-                // A later result of the same cluster never undercuts an earlier one.
-                if best.is_some_and(|b| rate < b) {
-                    continue;
-                }
+            let lowers = current.is_some_and(|c| rate < c);
+            let verdict = if gap_share_max.is_none() {
+                "guard-off"
+            } else if !lowers {
+                "not-judged"
+            } else if gap_share_max.is_some_and(|m| s.gap_share() >= m) {
+                "rejected-gap"
+            } else if best.is_some_and(|b| rate < b) {
+                "rejected-undercut"
+            } else {
+                "passed"
+            };
+            diag.push(format!(
+                "{} result {} gap_share {:.2} best_before {:?} verdict {verdict}",
+                s.diag_describe(),
+                rate.as_u64() / 1000,
+                s.gap_share(),
+                best.map(|b| b.as_u64() / 1000)
+            ));
+            if verdict.starts_with("rejected") {
+                continue;
             }
             out.push((config, rate, s.packet_count));
         }
         out.into_iter()
-        let results: Vec<_> = self
-            .did_update
-            .iter()
-            .filter_map(|cluster| self.states.iter().find(|s| s.config.cluster() == *cluster))
-            .filter_map(|s| s.calculate_bitrate().map(|r| (r, s.diag_describe())))
-            .collect();
-        self.diag_results
-            .extend(results.iter().map(|(r, d)| format!("{d} result {}", r.1.as_u64() / 1000)));
-        results.into_iter().map(|(r, _)| r)
     }
 
     /// Mark the probe as ended.
