@@ -53,6 +53,9 @@ pub struct ProbeEstimator {
 
     /// Clusters that were updated in the last call to `update`.
     did_update: VecDeque<TwccClusterId>,
+
+    /// Diagnostics: one line per probe result returned.
+    pub(crate) diag_results: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -84,6 +87,10 @@ struct ProbeEstimatorState {
     total_bytes: DataSize,
     /// Number of packets included in this probe (received packets only).
     packet_count: usize,
+
+    /// Diagnostics: every included packet (twcc seq, send, remote receive, local receive of the
+    /// report, size, late, first send, resent in-band).
+    diag_packets: Vec<(u64, Instant, Instant, Option<Instant>, usize, bool, bool, bool)>,
 }
 
 impl ProbeEstimator {
@@ -91,6 +98,7 @@ impl ProbeEstimator {
         Self {
             states: VecDeque::new(),
             did_update: VecDeque::with_capacity(10),
+            diag_results: Vec::new(),
         }
     }
 
@@ -171,10 +179,15 @@ impl ProbeEstimator {
             }
         }
 
-        self.did_update
+        let results: Vec<_> = self
+            .did_update
             .iter()
             .filter_map(|cluster| self.states.iter().find(|s| s.config.cluster() == *cluster))
-            .filter_map(|s| s.calculate_bitrate())
+            .filter_map(|s| s.calculate_bitrate().map(|r| (r, s.diag_describe())))
+            .collect();
+        self.diag_results
+            .extend(results.iter().map(|(r, d)| format!("{d} result {}", r.1.as_u64() / 1000)));
+        results.into_iter().map(|(r, _)| r)
     }
 
     /// Mark the probe as ended.
@@ -279,8 +292,61 @@ impl ProbeEstimatorState {
 
         self.total_bytes += packet_size;
         self.packet_count += 1;
+        self.diag_packets.push((
+            *record.seq(),
+            send_time,
+            recv_time,
+            record.local_recv_time(),
+            record.size(),
+            record.late(),
+            record.first_send(),
+            record.resent_inband(),
+        ));
 
         true
+    }
+
+    /// Diagnostics: the cluster's kind, target, measurements and packets.
+    fn diag_describe(&self) -> String {
+        let iv = |a: Option<Instant>, b: Option<Instant>| match (a, b) {
+            (Some(a), Some(b)) => b.saturating_duration_since(a).as_secs_f64() * 1000.0,
+            _ => -1.0,
+        };
+        let mut p = self.diag_packets.clone();
+        p.sort_by_key(|x| x.2);
+        let mut gap = 0.0f64;
+        for w in p.windows(2) {
+            gap = gap.max(w[1].2.saturating_duration_since(w[0].2).as_secs_f64() * 1000.0);
+        }
+        let s0 = p.iter().map(|x| x.1).min();
+        let r0 = p.first().map(|x| x.2);
+        let pk: Vec<String> = p
+            .iter()
+            .map(|x| {
+                format!(
+                    "{}:s{:.1}:r{:.1}:{}{}{}{}",
+                    x.0,
+                    s0.map_or(0.0, |s| x.1.saturating_duration_since(s).as_secs_f64() * 1000.0),
+                    r0.map_or(0.0, |r| x.2.saturating_duration_since(r).as_secs_f64() * 1000.0),
+                    x.4,
+                    if x.5 { ":late" } else { "" },
+                    if x.6 { "" } else { ":resend" },
+                    if x.7 { ":inband" } else { "" },
+                )
+            })
+            .collect();
+        format!(
+            "cluster {:?} kind {:?} target {} packets {} bytes {} send_ms {:.1} recv_ms {:.1} max_gap_ms {:.1} [{}]",
+            self.config.cluster(),
+            self.config.diag_kind(),
+            self.config.target_bitrate().as_u64() / 1000,
+            self.packet_count,
+            self.total_bytes.as_bytes_usize(),
+            iv(self.first_send_time, self.last_send_time),
+            iv(self.first_recv_time, self.last_recv_time),
+            gap,
+            pk.join(" ")
+        )
     }
 
     fn calculate_bitrate(&self) -> Option<(ProbeClusterConfig, Bitrate)> {

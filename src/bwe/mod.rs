@@ -202,6 +202,11 @@ impl Bwe {
     pub fn minimum_bitrate(&self) -> Bitrate {
         self.minimum_bitrate
     }
+
+    /// Diagnostics: probe results so far, drained.
+    pub fn diag_delay_drops(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.bwe.diag_delay_drops)
+    }
 }
 
 struct SendSideBandwidthEstimator {
@@ -236,6 +241,8 @@ struct SendSideBandwidthEstimator {
     stale_loss_recovery: bool,
     /// Diagnostics: when a TWCC report last had a lost packet.
     last_loss_at: Option<Instant>,
+    /// Diagnostics: probe results and large drops of the delay-based estimate.
+    diag_delay_drops: Vec<String>,
     /// Diagnostics only, never for release: the estimate ignores the loss controller.
     diag_delay_only: bool,
 }
@@ -337,6 +344,7 @@ impl SendSideBandwidthEstimator {
             last_feedback: None,
             stale_loss_recovery: false,
             last_loss_at: None,
+            diag_delay_drops: Vec::new(),
             diag_delay_only: false,
         }
     }
@@ -400,6 +408,13 @@ impl SendSideBandwidthEstimator {
             }
         }
 
+        for d in std::mem::take(&mut self.probe_estimator.diag_results) {
+            self.diag_delay_drops.push(format!(
+                "{now:?} probe-result {d} applied {:?} estimate_before {:?}",
+                latest_probe_result.map(|b| b.as_u64() / 1000),
+                current_target.map(|b| b.as_u64() / 1000)
+            ));
+        }
         let mut acked_packets = vec![];
 
         let mut count = 0;

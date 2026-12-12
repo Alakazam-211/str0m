@@ -1499,6 +1499,13 @@ impl Session {
         self.bwe.as_ref().and_then(|b| b.diag_report_delays())
     }
 
+    pub fn diag_delay_drops(&mut self) -> Vec<String> {
+        self.bwe
+            .as_mut()
+            .map(|b| b.diag_delay_drops())
+            .unwrap_or_default()
+    }
+
     pub fn loss_debug(&self, now: Instant) -> Option<String> {
         self.bwe.as_ref().map(|b| b.loss_debug(now))
     }
