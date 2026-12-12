@@ -307,6 +307,7 @@ impl ProbeEstimatorState {
             packet_count: 0,
             recv_times: Vec::new(),
             best_result: None,
+            diag_packets: Vec::new(),
         }
     }
 
