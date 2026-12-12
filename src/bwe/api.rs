@@ -143,6 +143,12 @@ impl<'a> Bwe<'a> {
         self.0.session.diag_report_delays()
     }
 
+    /// Diagnostics only, never for release: every probe result since the last call, with its
+    /// cluster's packets.
+    pub fn diag_delay_drops(&mut self) -> Vec<String> {
+        self.0.session.diag_delay_drops()
+    }
+
     /// Diagnostics only: the loss controller's state and bounds.
     pub fn loss_debug(&self, now: std::time::Instant) -> Option<String> {
         self.0.session.loss_debug(now)
