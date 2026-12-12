@@ -149,6 +149,12 @@ impl ProbeEstimator {
             let Some(cluster) = record.cluster() else {
                 continue;
             };
+            // A packet resent in-band keeps its transport-wide sequence number, so the report may
+            // give the resend's arrival as the original's: neither its bytes nor its arrival say
+            // anything about the cluster's rate.
+            if record.resent_inband() {
+                continue;
+            }
 
             // Find the state for this cluster.
             let maybe_state = self
@@ -559,6 +565,62 @@ mod test {
         assert_eq!(
             estimate_only_received, estimate_with_lost,
             "lost packets must not change probe estimate"
+        );
+    }
+
+    #[test]
+    fn resent_inband_packets_do_not_affect_estimate() {
+        let cluster: TwccClusterId = 8.into();
+        let config = ProbeClusterConfig::new(cluster, Bitrate::mbps(2), ProbeKind::Initial);
+        let base = Instant::now();
+        let received = || -> Vec<_> {
+            (0..5)
+                .map(|i| {
+                    let seq: TwccSeq = (1000 + i).into();
+                    let pid = TwccPacketId::with_cluster(seq, cluster);
+                    crate::rtp_::TwccSendRecord::test_new(
+                        pid,
+                        base + Duration::from_millis(i * 4),
+                        1200,
+                        base + Duration::from_millis(i * 4 + 1),
+                        Some(base + Duration::from_millis(i * 4 + 2)),
+                    )
+                })
+                .collect()
+        };
+        // A packet of the cluster resent in-band: sent within the cluster, but its arrival is
+        // the resend's, 150 ms later (it would stretch the receive span and lower the result).
+        let seq: TwccSeq = 1005.into();
+        let resent = crate::rtp_::TwccSendRecord::test_new(
+            TwccPacketId::with_cluster(seq, cluster),
+            base + Duration::from_millis(18),
+            1200,
+            base + Duration::from_millis(19),
+            Some(base + Duration::from_millis(170)),
+        )
+        .test_mark_resent_inband();
+
+        let mut estimator = ProbeEstimator::new();
+        estimator.probe_start(config, base);
+        let without = estimator
+            .update(received().iter())
+            .last()
+            .map(|(_, bitrate)| bitrate)
+            .expect("expected a probe estimate");
+
+        let mut estimator = ProbeEstimator::new();
+        estimator.probe_start(config, base);
+        let mut with = received();
+        with.push(resent);
+        let with = estimator
+            .update(with.iter())
+            .last()
+            .map(|(_, bitrate)| bitrate)
+            .expect("expected a probe estimate");
+
+        assert_eq!(
+            without, with,
+            "a packet resent in-band must not change the probe estimate"
         );
     }
 

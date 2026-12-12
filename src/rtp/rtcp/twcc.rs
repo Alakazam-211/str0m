@@ -1273,6 +1273,12 @@ impl TwccSendRecord {
             resent_inband: false,
         }
     }
+
+    /// Test-only: marks the record as resent in-band (`TwccSendRegister::mark_resent_inband`).
+    pub(crate) fn test_mark_resent_inband(mut self) -> Self {
+        self.resent_inband = true;
+        self
+    }
 }
 
 #[derive(Debug, Copy, Clone)]

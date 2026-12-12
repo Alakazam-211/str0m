@@ -24,7 +24,9 @@ Every option it adds is off by default.
   upstream's rules apply (one queued resend per packet, at most one resend per round trip).
 - `88cf4601` Resend in-band when the packet's payload type has no RTX payload type; `1308b593`
   in-band retransmissions are byte-identical to the original; `6ef19f00` an answerer that
-  declined RTX for a codec keeps ignoring the remote's RTX for it after locking.
+  declined RTX for a codec keeps ignoring the remote's RTX for it after locking. The probe
+  estimator's per-cluster result skips packets resent in-band (they keep their transport-wide
+  sequence number, so a report may give the resend's arrival as the original's).
 - `2b049878` Do not pad on a stream whose media stopped sending.
 - `dfab07ae` Test that a flood of small data channel messages polls on a small stack.
 - `1665fbaf` `reset_stream_tx` keeps the send stream under its new SSRC (test wording `ce20f48f`).
