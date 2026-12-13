@@ -68,9 +68,6 @@ Every option it adds is off by default.
   again after an idle spell).
 - `abebb3c3` `RtpWrite::resend_priority`: a resend of a packet written with it is kept when the
   RTX ratio cap clears the queued resends.
-- An audio stream's queued resends are kept too when the RTX ratio cap clears the queued resends
-  (an audio packet is small: refusing its resend saves almost nothing and costs audible audio);
-  they still count toward the stream's ratio (Sew AUDIOCAP).
 - `Bwe::set_probe_padding` (`9b016e2d`): while the application runs a probe of its own, the pacer
   pads up to the declared rate even above the estimate (none during overuse or without media),
   and `Bwe::set_estimate_floor` (`7ff56223`): the estimate is held at or above a rate the
