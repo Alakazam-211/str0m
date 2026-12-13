@@ -92,6 +92,43 @@ impl<'a> TryFrom<&'a [u8]> for Nack {
     }
 }
 
+impl Nack {
+    /// A NACK naming `seqs`, in the order given. Each entry starts at a number and covers the
+    /// next 16 in its bitmask; a number that falls outside the current entry starts a new one.
+    /// A number repeated inside the current entry is named once. At most 31 entries fit one
+    /// NACK: numbers beyond those are left out.
+    pub fn for_seqs(sender_ssrc: Ssrc, ssrc: Ssrc, seqs: &[u16]) -> Nack {
+        let mut reports: ReportList<NackEntry> = ReportList::new();
+        let mut cur: Option<NackEntry> = None;
+        for &s in seqs {
+            if let Some(e) = &mut cur {
+                let d = s.wrapping_sub(e.pid);
+                if d == 0 {
+                    continue;
+                }
+                if d <= 16 {
+                    e.blp |= 1 << (d - 1);
+                    continue;
+                }
+                if reports.len() == 30 {
+                    // the current entry is the 31st
+                    break;
+                }
+                reports.push(*e);
+            }
+            cur = Some(NackEntry { pid: s, blp: 0 });
+        }
+        if let Some(e) = cur {
+            reports.push(e);
+        }
+        Nack {
+            sender_ssrc,
+            ssrc,
+            reports,
+        }
+    }
+}
+
 impl NackEntry {
     /// Iterator over sequence numbers missing.
     ///
@@ -130,6 +167,44 @@ impl Iterator for NackEntryIterator {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    fn named(n: &Nack) -> Vec<u16> {
+        let mut out = Vec::new();
+        for e in &n.reports {
+            out.push(e.pid);
+            for i in 0..16u16 {
+                if e.blp & (1 << i) != 0 {
+                    out.push(e.pid.wrapping_add(i + 1));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn nack_for_seqs_packs_entries() {
+        let n = Nack::for_seqs(1.into(), 2.into(), &[100, 101, 116, 117, 300, 300]);
+        assert_eq!(n.sender_ssrc, 1.into());
+        assert_eq!(n.ssrc, 2.into());
+        assert_eq!(n.reports.len(), 3);
+        assert_eq!(named(&n), vec![100, 101, 116, 117, 300]);
+    }
+
+    #[test]
+    fn nack_for_seqs_across_rollover() {
+        let n = Nack::for_seqs(1.into(), 2.into(), &[65_535, 0, 3]);
+        assert_eq!(n.reports.len(), 1);
+        assert_eq!(named(&n), vec![65_535, 0, 3]);
+    }
+
+    #[test]
+    fn nack_for_seqs_caps_at_31_entries() {
+        let seqs: Vec<u16> = (0..40u16).map(|i| i * 100).collect();
+        let n = Nack::for_seqs(1.into(), 2.into(), &seqs);
+        assert_eq!(n.reports.len(), 31);
+        assert_eq!(named(&n), seqs[..31].to_vec());
+        assert!(Nack::for_seqs(1.into(), 2.into(), &[]).reports.is_empty());
+    }
 
     #[test]
     fn nack_entry_iter() {

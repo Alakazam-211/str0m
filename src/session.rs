@@ -500,6 +500,17 @@ impl Session {
     /// Enqueue a Sender Report request (RTCP-SR-REQ, PT=205 FMT=5) for `media_ssrc`, to
     /// be sent as part of the regular RTCP compound packet. The feedback packet's sender
     /// SSRC is set to `sender_ssrc`.
+    /// Enqueue a NACK (RTPFB FMT=1) naming `seqs` of `media_ssrc`, to be sent with the next
+    /// RTCP output. The feedback packet's sender SSRC is set to `sender_ssrc`. Nothing is
+    /// queued for an empty `seqs`.
+    pub(crate) fn send_nack_feedback(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc, seqs: &[u16]) {
+        if seqs.is_empty() {
+            return;
+        }
+        let nack = crate::rtp_::Nack::for_seqs(sender_ssrc, media_ssrc, seqs);
+        self.feedback_tx.push_back(Rtcp::Nack(nack));
+    }
+
     pub(crate) fn send_sr_req(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc) {
         self.feedback_tx.push_back(Rtcp::SrReq(SrReq {
             sender_ssrc,

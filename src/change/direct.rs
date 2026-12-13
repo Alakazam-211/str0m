@@ -440,6 +440,20 @@ impl<'a> DirectApi<'a> {
         self.rtc.session.send_pli_feedback(sender_ssrc, media_ssrc);
     }
 
+    /// Send a NACK (RTPFB FMT=1) naming the RTP sequence numbers `seqs` of `media_ssrc`,
+    /// choosing the `sender_ssrc` of the outgoing RTCP feedback.
+    ///
+    /// The NACK is queued with the next RTCP output, as given: the caller decides which
+    /// numbers to request and when (for example its own retransmission schedule, with the
+    /// receive stream's own NACKs turned off by `StreamRx::suppress_nack`). Numbers are
+    /// packed in the order given, at most 31 entries of up to 17 numbers each. NACKs for the
+    /// same `media_ssrc` queued before the same RTCP output may be merged into one packet.
+    pub fn send_nack_feedback(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc, seqs: &[u16]) {
+        self.rtc
+            .session
+            .send_nack_feedback(sender_ssrc, media_ssrc, seqs);
+    }
+
     /// Send a Sender Report request (RTCP-SR-REQ, PT=205 FMT=5) for a media stream,
     /// choosing the `sender_ssrc` of the outgoing RTCP feedback.
     ///
