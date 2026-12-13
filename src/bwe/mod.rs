@@ -566,6 +566,7 @@ impl SendSideBandwidthEstimator {
         // During startup with no loss, use delay-based estimate directly
         if in_startup_phase(self.started_at, now) && loss <= 0.001 {
             self.loss_controller.set_bandwidth_estimate(delay_estimate);
+            self.diag_log("update_startup", acked_bitrate, probe_result, loss);
             return;
         }
 
@@ -584,6 +585,7 @@ impl SendSideBandwidthEstimator {
 
         // Feed the (possibly combined) estimate into subcomponents wanting it.
         self.propagate_estimate();
+        self.diag_log("update", acked_bitrate, probe_result, loss);
     }
 
     pub fn poll_timeout(&self) -> (Option<Instant>, Reason) {
@@ -608,6 +610,9 @@ impl SendSideBandwidthEstimator {
 
         self.rtt_backoff
             .update(now, current_target, self.delay_controller.last_estimate());
+        if self.last_estimate() != current_target {
+            self.diag_log("timeout", self.acked_bitrate_estimator.current_estimate(), None, 0.0);
+        }
 
         // Update probe control with desired bitrate.
         self.probe_control.set_desired_bitrate(desired_bitrate);
@@ -731,6 +736,26 @@ impl SendSideBandwidthEstimator {
     }
 
     /// Get the latest estimate.
+    /// Diagnostic: the estimator's inputs and parts after an update.
+    fn diag_log(&self, site: &'static str, acked: Option<Bitrate>, probe: Option<Bitrate>, loss: f64) {
+        let l = self.loss_controller.loss_based_result();
+        debug!(
+            target: "str0m::bwe::diag",
+            site,
+            acked = ?acked.map(|b| b.as_u64()),
+            probe = ?probe.map(|b| b.as_u64()),
+            delay = ?self.delay_controller.last_estimate().map(|b| b.as_u64()),
+            overusing = self.delay_controller.is_overusing(),
+            loss_state = ?l.state,
+            loss_bw = ?l.bandwidth_estimate.map(|b| b.as_u64()),
+            rtt_target = ?self.rtt_backoff.target.map(|b| b.as_u64()),
+            floor = ?self.estimate_floor.map(|b| b.as_u64()),
+            estimate = ?self.last_estimate().map(|b| b.as_u64()),
+            loss,
+            "bwe_diag"
+        );
+    }
+
     pub fn last_estimate(&self) -> Option<Bitrate> {
         if let Some(target) = self.rtt_backoff.target {
             return Some(target);

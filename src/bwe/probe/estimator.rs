@@ -223,6 +223,7 @@ impl ProbeEstimator {
             } else {
                 // Log the final rejection reason for the probe.
                 trace!(%result, "Probe result");
+                s.diag_cluster(&result);
             }
 
             false
@@ -298,9 +299,29 @@ impl ProbeEstimatorState {
 
         // Log the estimates continuously during the probe.
         trace!(%result, "Probe result");
+        self.diag_cluster(&result);
         log_probe_bitrate_estimate!(bitrate.as_f64());
 
         Some((self.config, bitrate))
+    }
+
+    /// Diagnostic: the cluster as received so far, with send and receive times as ages.
+    fn diag_cluster(&self, result: &ProbeResult) {
+        let now = Instant::now();
+        let age = |t: Option<Instant>| t.map(|t| now.saturating_duration_since(t).as_micros() as u64);
+        debug!(
+            target: "str0m::bwe::diag",
+            cluster = ?self.config.cluster(),
+            target_bps = self.config.target_bitrate().as_u64(),
+            packets = self.packet_count,
+            bytes = self.total_bytes.as_bytes_usize(),
+            first_send_age_us = ?age(self.first_send_time),
+            last_send_age_us = ?age(self.last_send_time),
+            first_recv_age_us = ?age(self.first_recv_time),
+            last_recv_age_us = ?age(self.last_recv_time),
+            %result,
+            "probe_diag"
+        );
     }
 
     /// Calculate the estimated bitrate for this probe cluster.
