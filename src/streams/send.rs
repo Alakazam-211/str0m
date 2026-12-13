@@ -717,6 +717,24 @@ impl StreamTx {
         kept
     }
 
+    /// Changes the RTX ratio cap alone (`None` turns it off), keeping the RTX cache, unlike
+    /// [`StreamTx::set_rtx_cache`]; the byte histories the cap reads are kept, or started if the
+    /// cap was off.
+    pub fn set_rtx_ratio_cap(&mut self, rtx_ratio_cap: Option<f32>) {
+        if rtx_ratio_cap.is_some() {
+            self.stats
+                .bytes_transmitted
+                .get_or_insert_with(ValueHistory::default);
+            self.stats
+                .bytes_retransmitted
+                .get_or_insert_with(ValueHistory::default);
+        } else {
+            self.stats.bytes_transmitted = None;
+            self.stats.bytes_retransmitted = None;
+        }
+        self.rtx_ratio_cap = rtx_ratio_cap;
+    }
+
     /// Configure per-packet limits on answering incoming NACKs.
     ///
     /// Without a policy (the default) every NACK for a packet still in the RTX cache queues an
@@ -2237,6 +2255,35 @@ mod test {
                 .send_queue_states(now, |_, _| true)
                 .any(|q| q.use_for_padding)
         );
+    }
+
+    #[test]
+    fn set_rtx_ratio_cap_changes_the_cap_alone() {
+        let now = Instant::now();
+        let run = |cap: f32| {
+            let mut stream = nack_policy_stream(now);
+            stream.rtx_ratio_cap = Some(0.15);
+            stream.rtx_ratio = (0.0, already_happened());
+            let mut tx = ValueHistory::default();
+            tx.push(now, 600);
+            let mut rtx = ValueHistory::default();
+            rtx.push(now, 400);
+            stream.stats.bytes_transmitted = Some(tx);
+            stream.stats.bytes_retransmitted = Some(rtx);
+            stream.set_rtx_ratio_cap(Some(cap));
+            let entries = [3_u16, 4, 5].map(|pid| NackEntry { pid, blp: 0 });
+            stream.handle_nack(entries.into_iter(), now);
+            let mut sent = Vec::new();
+            while let Some(next) = stream.poll_packet_resend(now) {
+                if let NextPacketKind::Resend(sn) = next.kind {
+                    sent.push(*sn);
+                }
+            }
+            sent
+        };
+        // a ratio of 0.4: over a cap of 0.15 the queued resends are cleared, under 0.5 sent
+        assert!(run(0.15).is_empty());
+        assert_eq!(run(0.5), vec![3, 4, 5]);
     }
 
     #[test]
