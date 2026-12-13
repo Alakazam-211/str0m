@@ -1198,14 +1198,18 @@ impl StreamTx {
             let ratio = self.rtx_ratio_downsampled(now);
 
             // If we hit the cap, stop doing resends by clearing those we have queued, all but
-            // those of packets written with `resend_priority`.
+            // those of packets written with `resend_priority`, and all but an audio stream's: an
+            // audio packet is small, so refusing its resend saves almost nothing and costs
+            // audible audio. They still count toward the stream's ratio.
             if ratio > ratio_cap {
+                let audio = self.is_audio();
                 let mut cleared = Vec::new();
                 self.resends.retain(|r| {
-                    if !r.priority {
+                    let keep = r.priority || audio;
+                    if !keep {
                         cleared.push(r.seq_no);
                     }
-                    r.priority
+                    keep
                 });
                 self.resend_refusals.ratio_cap += cleared.len() as u64;
                 for seq_no in cleared {
@@ -1218,7 +1222,7 @@ impl StreamTx {
             }
         }
 
-        let (seq_no, in_band) = loop {
+        let (seq_no, in_band, priority) = loop {
             let resend = self.resends.pop_front()?;
 
             let pkt = self.rtx_cache.get_cached_packet_by_seq_no(resend.seq_no);
@@ -1246,10 +1250,11 @@ impl StreamTx {
                 continue;
             }
 
-            break (seq_no, in_band);
+            break (seq_no, in_band, resend.priority);
         };
 
-        if let Some(ratio) = over_cap {
+        // only the resend_priority resends count here (an audio stream's are kept as well)
+        if let Some(ratio) = over_cap.filter(|_| priority) {
             let o = &mut self.priority_over_cap;
             o.sent += 1;
             o.max_ratio = o.max_ratio.max(ratio);
@@ -2237,6 +2242,34 @@ mod test {
                 .send_queue_states(now, |_, _| true)
                 .any(|q| q.use_for_padding)
         );
+    }
+
+    #[test]
+    fn ratio_cap_keeps_audio_resends() {
+        let now = Instant::now();
+        let mut stream = nack_policy_stream(now);
+        stream.kind = Some(MediaKind::Audio);
+        stream.rtx_ratio_cap = Some(0.15);
+        stream.rtx_ratio = (0.0, already_happened());
+        let mut tx = ValueHistory::default();
+        tx.push(now, 100);
+        let mut rtx = ValueHistory::default();
+        rtx.push(now, 900);
+        stream.stats.bytes_transmitted = Some(tx);
+        stream.stats.bytes_retransmitted = Some(rtx);
+        let entries = [3_u16, 4, 5].map(|pid| NackEntry { pid, blp: 0 });
+        stream.handle_nack(entries.into_iter(), now);
+        // over the cap, an audio stream's queued resends are all kept and sent
+        let mut sent = Vec::new();
+        while let Some(next) = stream.poll_packet_resend(now) {
+            if let NextPacketKind::Resend(sn) = next.kind {
+                sent.push(*sn);
+            }
+        }
+        assert_eq!(sent, vec![3, 4, 5]);
+        assert_eq!(stream.resend_refusals().ratio_cap, 0);
+        // they still count toward the ratio, and not as priority resends
+        assert_eq!(stream.priority_over_cap(), PriorityOverCap::default());
     }
 
     #[test]
