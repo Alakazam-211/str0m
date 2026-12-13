@@ -113,6 +113,13 @@ impl SendQueue {
         self.total.clear();
         self.last_emitted = None;
     }
+
+    /// Empties the queue and returns the sequence numbers it held, oldest first.
+    pub(crate) fn drain_seq_nos(&mut self) -> Vec<crate::rtp_::SeqNo> {
+        let seq_nos = self.queue.iter().map(|p| p.seq_no).collect();
+        self.clear();
+        seq_nos
+    }
 }
 
 // Total queue time in buffer. This lovely drawing explains how to add more time.

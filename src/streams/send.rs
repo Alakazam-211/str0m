@@ -144,6 +144,9 @@ pub struct StreamTx {
     /// Sequence numbers of the last `REFUSAL_LOG_LEN` packets sent not NACK-able (observation
     /// only; tells a refusal for a packet never cached from one evicted or flushed).
     sent_not_nackable: VecDeque<SeqNo>,
+    /// Sequence numbers of the last `REFUSAL_LOG_LEN` packets dropped from the send queue
+    /// unsent ([`StreamTx::drop_queued_media`]; observation only).
+    dropped_unsent: VecDeque<SeqNo>,
     /// The newest cached sequence number when the RTX cache was last replaced (observation only).
     cache_replaced_after: Option<SeqNo>,
     /// Sequence numbers of the last `PRIORITY_SEQS_LEN` packets written with
@@ -267,6 +270,8 @@ pub enum ResendRefusal {
     RatioCap,
     /// Queued, then gone from the cache when it was to be sent.
     GoneAtSend,
+    /// Never sent: dropped from the send queue by [`StreamTx::drop_queued_media`].
+    NotSent,
 }
 
 /// Per-packet limits on answering incoming NACKs, set with [`StreamTx::set_nack_policy`].
@@ -565,6 +570,7 @@ impl StreamTx {
             resend_refusals: ResendRefusals::default(),
             resend_refusal_log: VecDeque::new(),
             sent_not_nackable: VecDeque::new(),
+            dropped_unsent: VecDeque::new(),
             cache_replaced_after: None,
             priority_seqs: VecDeque::new(),
             priority_acked: VecDeque::new(),
@@ -1516,7 +1522,9 @@ impl StreamTx {
 
     fn not_cached_reason(&self, seq_no: SeqNo) -> ResendRefusal {
         // (a packet kept across a replacement is in the cache: it never gets here)
-        if self.sent_not_nackable.contains(&seq_no) {
+        if self.dropped_unsent.contains(&seq_no) {
+            ResendRefusal::NotSent
+        } else if self.sent_not_nackable.contains(&seq_no) {
             ResendRefusal::NotNackable
         } else if self.cache_replaced_after.is_some_and(|r| seq_no <= r) {
             ResendRefusal::Replaced
@@ -1863,6 +1871,25 @@ impl StreamTx {
     pub(crate) fn stop_padding(&mut self) {
         self.pt_for_padding = None;
         self.padding = 0;
+    }
+
+    /// Drops the media packets written to this stream that have not been sent yet (the send
+    /// queue), so the next packet written goes out next; resends and the RTX cache are left as
+    /// they are. Returns how many were dropped. Their sequence numbers stay unused on the wire;
+    /// a NACK for one is refused as [`ResendRefusal::NotSent`].
+    ///
+    /// For an application that switches what a stream carries and no longer needs what it
+    /// queued (an SFU's down-switch to a lower layer under congestion: the new layer's keyframe
+    /// would otherwise wait behind the old layer's packets at the reduced rate).
+    pub fn drop_queued_media(&mut self) -> usize {
+        let dropped = self.send_queue.drain_seq_nos();
+        for seq_no in &dropped {
+            if self.dropped_unsent.len() >= REFUSAL_LOG_LEN {
+                self.dropped_unsent.pop_front();
+            }
+            self.dropped_unsent.push_back(*seq_no);
+        }
+        dropped.len()
     }
 
     pub(crate) fn reset_buffers(&mut self) {
@@ -2293,6 +2320,40 @@ mod test {
         );
         stream.write_rtp(RtpWrite::new(96.into(), 13.into(), 0, now, vec![1; 10]).nackable(true));
         assert_eq!(stream.priority_seqs, [SeqNo::from(11)]);
+    }
+
+    #[test]
+    fn drop_queued_media_empties_the_send_queue_only() {
+        let now = Instant::now();
+        // packets 1..=10 sent and cached
+        let mut stream = nack_policy_stream(now);
+        // 11..=13 written, not sent
+        for seq in 11..=13_u64 {
+            stream.write_rtp(
+                RtpWrite::new(96.into(), seq.into(), 0, now, vec![1; 10]).nackable(true),
+            );
+        }
+        assert!(!stream.send_queue.is_empty());
+        assert_eq!(stream.drop_queued_media(), 3);
+        assert!(stream.send_queue.is_empty());
+        assert_eq!(stream.drop_queued_media(), 0);
+        // the cache is untouched: a sent packet is still resent; the dropped ones are refused
+        // as never sent
+        assert_eq!(nack(&mut stream, &[5], now), 1);
+        assert_eq!(nack(&mut stream, &[11, 12, 13], now), 0);
+        let log: Vec<(u64, ResendRefusal)> = stream
+            .resend_refusal_log()
+            .map(|(sn, why)| (*sn, why))
+            .collect();
+        assert_eq!(
+            log,
+            vec![
+                (11, ResendRefusal::NotSent),
+                (12, ResendRefusal::NotSent),
+                (13, ResendRefusal::NotSent),
+            ]
+        );
+        assert_eq!(stream.resend_refusals().not_cached, 3);
     }
 
     #[test]
