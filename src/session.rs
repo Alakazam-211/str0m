@@ -1521,6 +1521,12 @@ impl Session {
         self.bwe.as_ref().and_then(|bwe| bwe.acked_recent_bitrate())
     }
 
+    pub fn media_acked_recent_bitrate(&self) -> Option<Bitrate> {
+        self.bwe
+            .as_ref()
+            .and_then(|bwe| bwe.media_acked_recent_bitrate())
+    }
+
     pub fn sent_recent_bitrate(&self, now: Instant) -> Option<Bitrate> {
         self.bwe
             .as_ref()

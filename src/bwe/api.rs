@@ -148,6 +148,16 @@ impl<'a> Bwe<'a> {
         self.0.session.acked_recent_bitrate()
     }
 
+    /// [`Bwe::acked_bitrate`] of media alone: the rate the remote acknowledged first sends
+    /// outside probe clusters at over the last 500 ms of its receive times (no probe packets, no
+    /// padding, no resends, no packet sent in-band again). `None` without BWE or until 500 ms of
+    /// such packets have been seen.
+    ///
+    /// Read only: it does not change the estimate or anything else.
+    pub fn media_acked_bitrate(&self) -> Option<Bitrate> {
+        self.0.session.media_acked_recent_bitrate()
+    }
+
     /// The rate this side sent packets with a transport-wide sequence number at over the 500 ms
     /// before `now`, with the sizes TWCC records (so it compares with
     /// [`Bwe::acked_bitrate`]). `None` without BWE or until 500 ms have passed since the

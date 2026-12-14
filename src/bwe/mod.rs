@@ -134,6 +134,12 @@ impl Bwe {
         self.bwe.acked_recent.bitrate()
     }
 
+    /// The rate the remote received media alone at over the last 500 ms of its receive time:
+    /// first sends outside probe clusters (observation only).
+    pub fn media_acked_recent_bitrate(&self) -> Option<Bitrate> {
+        self.bwe.media_acked_recent.bitrate()
+    }
+
     /// Delivery over the packets the last TWCC report newly covered (observation only).
     pub fn report_delivery(&self) -> Option<api::ReportDelivery> {
         self.bwe.report_delivery
@@ -248,6 +254,9 @@ struct SendSideBandwidthEstimator {
     /// The acknowledged rate over the last 500 ms, for the application only (nothing here
     /// reads it).
     acked_recent: AckedRecent,
+    /// The acknowledged rate of media alone over the last 500 ms: first sends outside probe
+    /// clusters (no probe packets, no padding, no resends), for the application only.
+    media_acked_recent: AckedRecent,
     /// The sent rate over the last 500 ms with the same sizes, for the application only.
     sent_recent: SentRecent,
     /// Delivery over the packets the last TWCC report newly covered, for the application only.
@@ -357,6 +366,7 @@ impl SendSideBandwidthEstimator {
             loss_controller,
             acked_bitrate_estimator: RobustThroughputEstimator::default(),
             acked_recent: AckedRecent::default(),
+            media_acked_recent: AckedRecent::default(),
             sent_recent: SentRecent::default(),
             report_delivery: None,
             report_delay_mins: VecDeque::new(),
@@ -514,6 +524,17 @@ impl SendSideBandwidthEstimator {
                 first_sent_packets: first_sent,
                 queue_delay,
             });
+        }
+        // Media alone: first sends outside probe clusters; a packet resent in-band is left out
+        // too, as a report may give the resend's arrival as the original's.
+        for record in send_records
+            .iter()
+            .filter(|r| r.first_send() && r.cluster().is_none() && !r.resent_inband())
+        {
+            if let Some(recv) = record.remote_recv_time() {
+                self.media_acked_recent
+                    .push(recv, DataSize::from(record.size()));
+            }
         }
         for record in send_records.iter() {
             count += 1;
@@ -1246,6 +1267,53 @@ mod idle_loss_limited_test {
         assert_eq!(
             bwe.bandwidth_limited_cause(),
             BandwidthLimitedCause::DelayBasedLimited
+        );
+    }
+}
+
+#[cfg(test)]
+mod media_acked_test {
+    use super::*;
+    use crate::rtp_::{TwccPacketId, TwccSendRecord};
+
+    /// The media acknowledged rate counts first sends outside probe clusters only: probe
+    /// packets, padding and resends, packets sent in-band again and lost packets are left out,
+    /// while the acknowledged rate counts every packet received.
+    #[test]
+    fn media_acked_rate_is_first_sends_outside_probe_clusters() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(1000));
+        assert_eq!(bwe.media_acked_recent.bitrate(), None);
+        let mut seq = 0_u64;
+        let mut id = |cluster: bool| {
+            seq += 1;
+            if cluster {
+                TwccPacketId::with_cluster(seq, 7_u64)
+            } else {
+                TwccPacketId::new(seq)
+            }
+        };
+        // every 10 ms for 1 s, 1,250 bytes each: media (1 Mbit/s), a probe packet, padding, a
+        // packet sent in-band again, and a lost media packet
+        for i in 0..100_u64 {
+            let (sent, recv, at) = (ms(i * 10), Some(ms(i * 10 + 20)), ms(i * 10 + 40));
+            let media = TwccSendRecord::test_new(id(false), sent, 1250, at, recv);
+            let probe = TwccSendRecord::test_new(id(true), sent, 1250, at, recv);
+            let padding = TwccSendRecord::test_new(id(false), sent, 1250, at, recv)
+                .test_mark_not_first_send();
+            let resent =
+                TwccSendRecord::test_new(id(false), sent, 1250, at, recv).test_mark_resent_inband();
+            let lost = TwccSendRecord::test_new(id(false), sent, 1250, at, None);
+            bwe.update([&media, &probe, &padding, &resent, &lost].into_iter(), at);
+        }
+        assert_eq!(
+            bwe.media_acked_recent.bitrate().map(|b| b.as_u64()),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            bwe.acked_recent.bitrate().map(|b| b.as_u64()),
+            Some(4_000_000)
         );
     }
 }

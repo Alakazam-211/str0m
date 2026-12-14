@@ -1274,6 +1274,12 @@ impl TwccSendRecord {
         }
     }
 
+    /// Test-only: marks the record as not a first send (padding or a resend).
+    pub(crate) fn test_mark_not_first_send(mut self) -> Self {
+        self.first_send = false;
+        self
+    }
+
     /// Test-only: marks the record as resent in-band (`TwccSendRegister::mark_resent_inband`).
     pub(crate) fn test_mark_resent_inband(mut self) -> Self {
         self.resent_inband = true;
