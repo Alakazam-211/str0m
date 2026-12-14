@@ -23,6 +23,20 @@ impl Rtc {
     }
 
     /// UNSTABLE: not public API!
+    ///
+    /// The m-line index and mid of each media, ordered by index.
+    pub fn _media_indices(&self) -> Vec<(usize, Mid)> {
+        let mut v: Vec<_> = self
+            .session
+            .medias
+            .iter()
+            .map(|m| (m.index(), m.mid()))
+            .collect();
+        v.sort_by_key(|(index, _)| *index);
+        v
+    }
+
+    /// UNSTABLE: not public API!
     pub fn _exts(&self) -> &ExtensionMap {
         &self.session.exts
     }

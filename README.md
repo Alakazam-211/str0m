@@ -77,6 +77,10 @@ Every option it adds is off by default.
 - `4b2fec1e` `DirectApi::send_nack_feedback`: send a NACK naming chosen sequence numbers, for a
   receiver that runs its own NACK schedule (`Nack::for_seqs` packs them, at most 31 entries).
 - `StreamTx::set_rtx_ratio_cap`: change the stream's RTX ratio cap alone, keeping its RTX cache.
+- A local offer puts a new media in the slot of a stopped m-line once that stop has been through
+  an offer/answer exchange (JSEP m-section recycling, RFC 8829 §5.2.2), so repeated stop/add
+  cycles do not grow the offer; the answer to such an offer retires the stopped media. This
+  changes the offers str0m makes (not an option).
 - `7c82a1d7`, `4f77fe98` Test fixes for upstream API changes.
 - `RtcConfig::set_ice_lite_nomination_window` (`IceAgent::set_ice_lite_nomination_window`): how long
   a controlled ice-lite agent counts a USE-CANDIDATE as recent; 6 s, upstream's value, unless set.

@@ -166,7 +166,14 @@ impl<'a> SdpApi<'a> {
         }
 
         let params = AsSdpParams::new(&self.rtc, None);
-        let sdp = as_sdp(&self.rtc.session, params);
+        let sdp = as_sdp(&self.rtc.session, params, &[]);
+
+        // Every stopped m-line is rejected (port 0) in this answer.
+        for media in self.rtc.session.medias.iter_mut() {
+            if media.stopped() {
+                media.mark_stop_negotiated();
+            }
+        }
 
         debug!("Create answer");
         Ok(sdp.into())
@@ -254,7 +261,12 @@ impl<'a> SdpApi<'a> {
         let remote_max_message_size = app_line.and_then(extract_max_message_size);
 
         // Modify session with answer
-        apply_answer(&mut self.rtc.session, pending.changes, answer)?;
+        apply_answer(
+            &mut self.rtc.session,
+            pending.changes,
+            &pending.recycled,
+            answer,
+        )?;
 
         // Handle potentially new m=application line.
         let client = self.rtc.dtls.is_active().expect("DTLS to be inited");
@@ -584,10 +596,12 @@ impl<'a> SdpApi<'a> {
         let requires_negotiation = self.changes.0.iter().any(requires_negotiation);
 
         if requires_negotiation {
-            let offer = create_offer(&mut self.rtc, &self.changes);
+            let recycled = recycle_plan(&self.rtc.session, &self.changes);
+            let offer = create_offer(&mut self.rtc, &self.changes, &recycled);
             let pending = SdpPendingOffer {
                 change_id,
                 changes: self.changes,
+                recycled,
             };
             debug!("Create offer");
             Some((offer, pending))
@@ -631,6 +645,63 @@ impl<'a> SdpApi<'a> {
 pub struct SdpPendingOffer {
     change_id: usize,
     changes: Changes,
+    /// Stopped m-line slots this offer reuses for new media.
+    recycled: Vec<Recycle>,
+}
+
+/// A stopped m-line slot that a local offer reuses for a new media
+/// (RFC 8829 §5.2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Recycle {
+    /// The m-line index.
+    index: usize,
+    /// The mid of the stopped media currently at the index.
+    retired: Mid,
+    /// The mid of the new media taking the index.
+    mid: Mid,
+}
+
+/// Picks the stopped m-line slots that the new media of an offer take.
+///
+/// RFC 8829 §5.2.2 lets an offer reuse an m-line slot that is rejected in
+/// the current local or remote description. A slot qualifies when its media
+/// is stopped and the stop has been through a completed offer/answer
+/// exchange. Slots are taken lowest index first, one per added media, in
+/// the order the media were added. The application m-line is never reused,
+/// and neither is a slot before the first enabled m-line, so the offerer's
+/// BUNDLE tag does not move to a new m-line.
+fn recycle_plan(session: &Session, changes: &Changes) -> Vec<Recycle> {
+    let first_enabled = session
+        .medias()
+        .iter()
+        .filter(|m| !m.disabled())
+        .map(|m| m.index())
+        .chain(session.app().filter(|a| a.enabled).map(|a| a.index))
+        .min();
+
+    let mut slots: Vec<(usize, Mid)> = session
+        .medias()
+        .iter()
+        .filter(|m| m.stopped() && m.stop_negotiated())
+        .filter(|m| first_enabled.is_none_or(|first| m.index() > first))
+        .map(|m| (m.index(), m.mid()))
+        .collect();
+    slots.sort_unstable_by_key(|(index, _)| *index);
+
+    let new_mids = changes.iter().filter_map(|c| match c {
+        Change::AddMedia(v) => Some(v.mid),
+        _ => None,
+    });
+
+    slots
+        .into_iter()
+        .zip(new_mids)
+        .map(|((index, retired), mid)| Recycle {
+            index,
+            retired,
+            mid,
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -712,7 +783,7 @@ fn apply_direct_changes(rtc: &mut Rtc, mut changes: Changes) {
     }
 }
 
-fn create_offer(rtc: &mut Rtc, changes: &Changes) -> SdpOffer {
+fn create_offer(rtc: &mut Rtc, changes: &Changes, recycled: &[Recycle]) -> SdpOffer {
     let has_dtls_role = rtc.dtls.is_inited();
     if !has_dtls_role {
         // The side that makes the first offer is the controlling side, unless they
@@ -730,7 +801,7 @@ fn create_offer(rtc: &mut Rtc, changes: &Changes) -> SdpOffer {
     }
 
     let params = AsSdpParams::new(rtc, Some(changes));
-    let sdp = as_sdp(&rtc.session, params);
+    let sdp = as_sdp(&rtc.session, params, recycled);
 
     sdp.into()
 }
@@ -916,7 +987,7 @@ fn process_remote_sctp_init(
     }
 }
 
-fn as_sdp(session: &Session, params: AsSdpParams) -> Sdp {
+fn as_sdp(session: &Session, params: AsSdpParams, recycled: &[Recycle]) -> Sdp {
     let (media_lines, mids, stream_ids) = {
         let mut v = as_media_lines(session);
 
@@ -928,12 +999,21 @@ fn as_sdp(session: &Session, params: AsSdpParams) -> Sdp {
         // If there are additions in the pending changes, prepend them now.
         if let Some(pending) = params.pending {
             new_lines = pending
-                .as_new_medias(new_index_start, &session.codec_config, &session.exts)
+                .as_new_medias(
+                    new_index_start,
+                    recycled,
+                    &session.codec_config,
+                    &session.exts,
+                )
                 .collect();
         }
 
+        // A recycled slot carries the new media in place of the stopped one.
+        v.retain(|m| !recycled.iter().any(|r| r.retired == m.mid()));
+
         // Add potentially new m-lines to the existing ones.
         v.extend(new_lines.iter().map(|n| n as &dyn AsSdpMediaLine));
+        v.sort_by_key(|m| m.index());
 
         // Turn into sdp::MediaLine (m-line).
         let mut lines = v
@@ -1039,7 +1119,7 @@ fn apply_offer(session: &mut Session, offer: SdpOffer) -> Result<(), RtcError> {
     update_session(session, &offer);
 
     let bundle_mids = offer.bundle_mids();
-    let new_lines = sync_medias(session, &offer, true).map_err(RtcError::RemoteSdp)?;
+    let new_lines = sync_medias(session, &offer, true, &[]).map_err(RtcError::RemoteSdp)?;
 
     add_new_lines(session, &new_lines, true, bundle_mids).map_err(RtcError::RemoteSdp)?;
 
@@ -1051,16 +1131,35 @@ fn apply_offer(session: &mut Session, offer: SdpOffer) -> Result<(), RtcError> {
 fn apply_answer(
     session: &mut Session,
     pending: Changes,
+    recycled: &[Recycle],
     answer: SdpAnswer,
 ) -> Result<(), RtcError> {
     update_session(session, &answer);
 
     let bundle_mids = answer.bundle_mids();
-    let new_lines = sync_medias(session, &answer, false).map_err(RtcError::RemoteSdp)?;
+    let new_lines = sync_medias(session, &answer, false, recycled).map_err(RtcError::RemoteSdp)?;
 
     // The new_lines from the answer must correspond to what we sent in the offer.
     if let Some(err) = pending.ensure_correct_answer(&new_lines) {
         return Err(RtcError::RemoteSdp(err));
+    }
+
+    // Each slot we offered recycled must carry the new mid at that index.
+    for r in recycled {
+        let placed = new_lines
+            .iter()
+            .any(|(idx, l)| *idx == r.index && l.mid() == r.mid);
+        if !placed {
+            return Err(RtcError::RemoteSdp(format!(
+                "Answer does not place mid {} at recycled m-line index {}",
+                r.mid, r.index
+            )));
+        }
+    }
+
+    // The stopped media of a recycled slot is replaced by the new media.
+    for r in recycled {
+        session.remove_media(r.retired);
     }
 
     add_new_lines(session, &new_lines, false, bundle_mids).map_err(RtcError::RemoteSdp)?;
@@ -1069,6 +1168,21 @@ fn apply_answer(
     add_pending_changes(session, pending);
 
     ensure_stream_tx(session);
+
+    // A stopped m-line that the answer rejects has been through a completed
+    // exchange, and its slot may be recycled by a later offer.
+    for media in session.medias.iter_mut() {
+        if !media.stopped() || media.stop_negotiated() {
+            continue;
+        }
+        let rejected = answer
+            .media_lines
+            .get(media.index())
+            .is_some_and(|l| l.mid() == media.mid() && is_rejected(l, bundle_mids));
+        if rejected {
+            media.mark_stop_negotiated();
+        }
+    }
 
     Ok(())
 }
@@ -1176,11 +1290,14 @@ fn add_pending_changes(session: &mut Session, pending: Changes) {
 /// * New m-lines are returned to the caller paired with the session
 ///   index they should occupy. The index is normally the next free slot,
 ///   but can be a recycled slot (RFC 8829 §5.2.2) when the remote has
-///   replaced a previously disabled Media with a new mid.
+///   replaced a previously disabled Media with a new mid. In an answer, a
+///   new mid may only take a slot that our offer recycled (`recycled`);
+///   the caller removes the stopped Media once the answer is validated.
 fn sync_medias<'a>(
     session: &mut Session,
     sdp: &'a Sdp,
     is_offer: bool,
+    recycled: &[Recycle],
 ) -> Result<Vec<(usize, &'a MediaLine)>, String> {
     let mut new_lines = Vec::with_capacity(sdp.media_lines.len());
     let bundle_mids = sdp.bundle_mids();
@@ -1209,11 +1326,20 @@ fn sync_medias<'a>(
                 }
 
                 // Unknown mid at an index held by a disabled Media means
-                // the remote has recycled the slot (RFC 8829 §5.2.2).
-                // Recycling is only permitted in offers; an answer that
-                // rewires a mid at a stopped slot is malformed.
+                // the offerer has recycled the slot (RFC 8829 §5.2.2).
+                // An answer may only do so for a slot our offer recycled;
+                // any other answer that rewires a mid at a stopped slot is
+                // malformed.
                 if let Some(pos) = session.medias.iter().position(|l| l.index() == idx) {
                     if !is_offer {
+                        let retired_mid = session.medias[pos].mid();
+                        let offered = recycled.iter().any(|r| {
+                            r.index == idx && r.retired == retired_mid && r.mid == m.mid()
+                        });
+                        if offered {
+                            new_lines.push((idx, m));
+                            continue;
+                        }
                         return Err(format!(
                             "Answer recycles stopped m-line (not permitted per RFC 8829 §5.2.2): {}",
                             m.mid()
@@ -1849,15 +1975,24 @@ impl Changes {
     pub fn as_new_medias<'a, 'b: 'a>(
         &'a self,
         index_start: usize,
+        recycled: &'b [Recycle],
         config: &'b CodecConfig,
         exts: &'b ExtensionMap,
     ) -> impl Iterator<Item = Media> + 'a {
         // Use a separate counter that only advances for entries that actually produce
-        // an m-line (AddMedia / AddApp).  Non-media entries (Direction, IceRestart,
-        // AddChannel) must not consume an index slot, otherwise the resulting m-line
-        // indices would be non-contiguous and out of sync with their array positions.
+        // an appended m-line (AddMedia / AddApp not taking a recycled slot). Non-media
+        // entries (Direction, IceRestart, AddChannel) must not consume an index slot,
+        // otherwise the resulting m-line indices would be non-contiguous and out of
+        // sync with their array positions.
         let mut media_idx = 0usize;
         self.0.iter().filter_map(move |c| {
+            let recycled_index = match c {
+                Change::AddMedia(v) => recycled.iter().find(|r| r.mid == v.mid).map(|r| r.index),
+                _ => None,
+            };
+            if let Some(index) = recycled_index {
+                return c.as_new_media(index, config, exts);
+            }
             let result = c.as_new_media(index_start + media_idx, config, exts);
             if result.is_some() {
                 media_idx += 1;
@@ -2185,7 +2320,7 @@ mod test {
         let config = CodecConfig::new_with_defaults();
         let exts = ExtensionMap::standard();
 
-        let medias: Vec<Media> = changes.as_new_medias(0, &config, &exts).collect();
+        let medias: Vec<Media> = changes.as_new_medias(0, &[], &config, &exts).collect();
 
         // Should produce two Media objects: one for AddApp, one for AddMedia(audio).
         assert_eq!(medias.len(), 2, "Expected 2 media-producing entries");

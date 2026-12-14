@@ -115,6 +115,12 @@ pub struct Media {
     /// (the SDP grammar requires at least one fmt on a port=0 m-line).
     stopped: bool,
 
+    /// Set once the stopped state has been through a completed offer/answer
+    /// exchange (the m-line is rejected in the current local or remote
+    /// description). Only then may a local offer recycle the slot
+    /// (RFC 8829 §5.2.2).
+    stop_negotiated: bool,
+
     /// Remote extmaps negotiated for this media.
     ///
     /// The corresponding entries must exist in Session::codec_config.
@@ -341,6 +347,17 @@ impl Media {
 
     pub(crate) fn mark_stopped(&mut self) {
         self.stopped = true;
+    }
+
+    /// Whether the stop has been negotiated, making the slot recyclable by
+    /// a local offer.
+    pub(crate) fn stop_negotiated(&self) -> bool {
+        self.stop_negotiated
+    }
+
+    pub(crate) fn mark_stop_negotiated(&mut self) {
+        debug_assert!(self.stopped);
+        self.stop_negotiated = true;
     }
 
     pub(crate) fn simulcast(&self) -> Option<&SdpSimulcast> {
@@ -739,6 +756,7 @@ impl Default for Media {
             kind: MediaKind::Video,
             remote_pts: vec![],
             stopped: false,
+            stop_negotiated: false,
             remote_exts: ExtensionMap::empty(),
             remote_created: false,
             dir: Direction::SendRecv,

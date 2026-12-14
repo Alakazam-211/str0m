@@ -1,3 +1,5 @@
+use std::net::Ipv4Addr;
+use std::time::Duration;
 use std::time::Instant;
 
 mod common;
@@ -5,7 +7,12 @@ use common::TestRtc;
 use common::init_crypto_default;
 use common::init_log;
 use common::negotiate;
+use common::progress;
+use str0m::Event;
 use str0m::Rtc;
+use str0m::RtcError;
+use str0m::change::SdpAnswer;
+use str0m::change::SdpApi;
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
 use str0m::format::CodecSpec;
@@ -37,10 +44,10 @@ pub fn stop_media_then_remote_recycles_slot() {
     assert!(l.media(old_mid).unwrap().stopped());
     assert!(r.media(old_mid).unwrap().stopped());
 
-    // str0m's own SdpApi doesn't produce recycling offers, so take an
-    // offer from R (which appends a new m-line) and rewrite it so the
-    // new m-line lives at the index of the stopped one - what a browser
-    // would emit per RFC 8829 §5.2.2.
+    // Take an offer from R adding a new m-line. R's stop has been
+    // negotiated, so R's own offer already places the new m-line at the
+    // index of the stopped one - what a browser would emit per RFC 8829
+    // §5.2.2. The rewrite is a no-op for such an offer.
     let offer_from_r = r
         .span
         .in_scope(|| {
@@ -199,11 +206,6 @@ pub fn stop_media_and_recycle_then_negotiate_again() {
     // a valid subsequent offer of its own. This exercises that session
     // state (medias, streams, index bookkeeping) is consistent for the
     // side that processed the recycling.
-    //
-    // We don't round-trip R here: R sent a non-recycled offer that was
-    // rewritten out-of-band, so from R's own perspective the resulting
-    // answer is malformed. That's a synthetic-test artifact, not a
-    // real-world scenario (browsers always answer in-shape).
     let (mut l, mut r) = with_params(info_span!("L"), &[vp8(100)], info_span!("R"), &[vp8(100)]);
 
     let old_mid = l._mids()[0];
@@ -348,22 +350,20 @@ pub fn recycling_in_answer_produces_error() {
     init_crypto_default();
 
     // JSEP §5.2.2 only permits recycling in offers. An answer that
-    // introduces a new mid at the index of a stopped slot is malformed.
-    // str0m's `ensure_correct_answer` should reject it rather than
+    // introduces a new mid at the index of a stopped slot the offer did
+    // not recycle is malformed. str0m should reject it rather than
     // silently retiring our Media.
     let (mut l, mut r) = with_params(info_span!("L"), &[vp8(100)], info_span!("R"), &[vp8(100)]);
 
     let old_mid = l._mids()[0];
 
-    negotiate(&mut l, &mut r, |change| {
-        change.stop_media(old_mid);
-    });
-
-    // L initiates a fresh offer adding a new video m-line; R will answer.
+    // L stops the m-line and adds a new video m-line in the same offer.
+    // The stop is not negotiated yet, so the new m-line is appended.
     let (offer_from_l, pending_l) = l
         .span
         .in_scope(|| {
             let mut change = l.rtc.sdp_api();
+            change.stop_media(old_mid);
             change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
             change.apply()
         })
@@ -391,9 +391,308 @@ pub fn recycling_in_answer_produces_error() {
     );
 }
 
+#[test]
+pub fn local_offer_recycles_negotiated_stop() {
+    init_log();
+    init_crypto_default();
+
+    // L repeatedly adds a video m-line, negotiates, stops it and negotiates
+    // again. Once a stop has been through an exchange, L's next offer puts
+    // the new m-line at the stopped index (RFC 8829 §5.2.2), so the offer
+    // does not grow with the number of cycles.
+    let mut l = build_av(info_span!("L"));
+    let mut r = build_av(info_span!("R"));
+
+    // A persistent audio m-line holds index 0, the BUNDLE tag.
+    let audio = negotiate(&mut l, &mut r, |change| {
+        change.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None)
+    });
+
+    let mut offer_sizes = vec![];
+    let mut previous: Option<Mid> = None;
+
+    for cycle in 0..50 {
+        let (video, offer, answer) = negotiate_sdp(&mut l, &mut r, |change| {
+            change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None)
+        });
+
+        assert_eq!(
+            mids_in_sdp(&offer),
+            vec![audio, video],
+            "cycle {cycle}: the new m-line must take index 1:\n{offer}"
+        );
+        assert_eq!(
+            mids_in_sdp(&answer),
+            vec![audio, video],
+            "cycle {cycle}: answer m-lines:\n{answer}"
+        );
+        if let Some(previous) = previous {
+            assert!(
+                !offer.contains(&format!("a=mid:{previous}\r\n")),
+                "cycle {cycle}: the stopped mid must not appear in the offer:\n{offer}"
+            );
+        }
+        assert_eq!(l._media_indices(), vec![(0, audio), (1, video)]);
+        assert_eq!(r._media_indices(), l._media_indices());
+        assert!(!l.media(video).unwrap().disabled());
+        assert!(!r.media(video).unwrap().disabled());
+        assert_eq!(r.media(video).unwrap().direction(), Direction::RecvOnly);
+
+        offer_sizes.push(offer.len());
+
+        negotiate(&mut l, &mut r, |change| change.stop_media(video));
+
+        assert!(l.media(video).unwrap().stopped());
+        assert!(r.media(video).unwrap().stopped());
+        assert_eq!(l._media_indices(), vec![(0, audio), (1, video)]);
+        assert_eq!(r._media_indices(), l._media_indices());
+
+        previous = Some(video);
+    }
+
+    // The offers differ only by random values (mids, SSRCs, msids), not by
+    // an m-section per cycle.
+    let min = *offer_sizes.iter().min().unwrap();
+    let max = *offer_sizes.iter().max().unwrap();
+    assert!(
+        max - min <= 64,
+        "offer size must stay flat over the cycles: {offer_sizes:?}"
+    );
+}
+
+#[test]
+pub fn local_offer_does_not_recycle_unnegotiated_stop() {
+    init_log();
+    init_crypto_default();
+
+    let mut l = build_av(info_span!("L"));
+    let mut r = build_av(info_span!("R"));
+
+    let audio = negotiate(&mut l, &mut r, |change| {
+        change.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None)
+    });
+    let video = negotiate(&mut l, &mut r, |change| {
+        change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None)
+    });
+
+    // L offers the stop, but the offer is never answered.
+    l.span.in_scope(|| {
+        let mut change = l.rtc.sdp_api();
+        change.stop_media(video);
+        let (offer, _pending) = change.apply().expect("stop needs an offer");
+        assert_eq!(mids_in_sdp(&offer.to_sdp_string()), vec![audio, video]);
+    });
+
+    // The stop has not been through an exchange: the next new m-line is
+    // appended, and the offer still carries the stopped one.
+    let (added, offer, answer) = negotiate_sdp(&mut l, &mut r, |change| {
+        change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None)
+    });
+    assert_eq!(mids_in_sdp(&offer), vec![audio, video, added], "{offer}");
+    assert_eq!(mids_in_sdp(&answer), vec![audio, video, added], "{answer}");
+    assert_eq!(l._media_indices(), vec![(0, audio), (1, video), (2, added)]);
+    assert_eq!(r._media_indices(), l._media_indices());
+    assert!(r.media(video).unwrap().stopped());
+
+    // That exchange carried the stop, so now the slot is recycled.
+    let (recycled, offer, _) = negotiate_sdp(&mut l, &mut r, |change| {
+        change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None)
+    });
+    assert_eq!(mids_in_sdp(&offer), vec![audio, recycled, added], "{offer}");
+    assert_eq!(
+        l._media_indices(),
+        vec![(0, audio), (1, recycled), (2, added)]
+    );
+    assert_eq!(r._media_indices(), l._media_indices());
+}
+
+#[test]
+pub fn superseded_recycling_offer_keeps_stopped_media() {
+    init_log();
+    init_crypto_default();
+
+    let mut l = build_av(info_span!("L"));
+    let mut r = build_av(info_span!("R"));
+
+    let audio = negotiate(&mut l, &mut r, |change| {
+        change.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None)
+    });
+    let video = negotiate(&mut l, &mut r, |change| {
+        change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None)
+    });
+    negotiate(&mut l, &mut r, |change| change.stop_media(video));
+
+    // A recycling offer that is dropped (rolled back) changes nothing.
+    l.span.in_scope(|| {
+        let mut change = l.rtc.sdp_api();
+        let new = change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
+        let (offer, _pending) = change.apply().unwrap();
+        assert_eq!(mids_in_sdp(&offer.to_sdp_string()), vec![audio, new]);
+    });
+    assert_eq!(l._media_indices(), vec![(0, audio), (1, video)]);
+    assert!(l.media(video).unwrap().stopped());
+
+    // A recycling offer superseded by a remote offer changes nothing either.
+    let (offer_l, pending_l) = l.span.in_scope(|| {
+        let mut change = l.rtc.sdp_api();
+        change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
+        change.apply().unwrap()
+    });
+    assert_eq!(mids_in_sdp(&offer_l.to_sdp_string()).len(), 2);
+
+    let (_, offer_r, answer_l) = negotiate_sdp(&mut r, &mut l, |change| {
+        change.set_direction(audio, Direction::RecvOnly);
+    });
+    assert_eq!(mids_in_sdp(&offer_r), vec![audio, video]);
+    assert_eq!(l._media_indices(), vec![(0, audio), (1, video)]);
+    assert_eq!(r._media_indices(), l._media_indices());
+    assert!(l.media(video).unwrap().stopped());
+
+    // The superseded offer is invalidated (any answer to it is refused
+    // before it is read); L's next offer recycles the slot again and both
+    // sides agree.
+    drop(offer_l);
+    let stale = SdpAnswer::from_sdp_string(&answer_l).unwrap();
+    let result = l
+        .span
+        .in_scope(|| l.rtc.sdp_api().accept_answer(pending_l, stale));
+    assert!(matches!(result, Err(RtcError::ChangesOutOfOrder)));
+    assert_eq!(l._media_indices(), vec![(0, audio), (1, video)]);
+    let (recycled, offer, _) = negotiate_sdp(&mut l, &mut r, |change| {
+        change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None)
+    });
+    assert_eq!(mids_in_sdp(&offer), vec![audio, recycled], "{offer}");
+    assert_eq!(l._media_indices(), vec![(0, audio), (1, recycled)]);
+    assert_eq!(r._media_indices(), l._media_indices());
+}
+
+#[test]
+pub fn media_flows_on_recycled_m_line() -> Result<(), RtcError> {
+    init_log();
+    init_crypto_default();
+
+    let mut l = build_av(info_span!("L"));
+    let mut r = build_av(info_span!("R"));
+
+    l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
+    r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());
+    l.set_forced_time_advance(Duration::from_millis(1));
+    r.set_forced_time_advance(Duration::from_millis(1));
+
+    // A persistent video m-line holds index 0, the BUNDLE tag.
+    let video = negotiate(&mut l, &mut r, |change| {
+        change.add_media(MediaKind::Video, Direction::SendRecv, None, None, None)
+    });
+
+    loop {
+        if l.is_connected() && r.is_connected() {
+            break;
+        }
+        progress(&mut l, &mut r)?;
+    }
+
+    let pt = l.params_opus().pt();
+
+    for cycle in 0..10 {
+        let audio = negotiate(&mut l, &mut r, |change| {
+            change.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None)
+        });
+        assert_eq!(l._media_indices(), vec![(0, video), (1, audio)]);
+        assert_eq!(r._media_indices(), l._media_indices());
+
+        r.events.clear();
+        let until = l.duration() + Duration::from_millis(500);
+        while l.duration() < until {
+            let wallclock = l.start + l.duration();
+            let time = l.duration().into();
+            l.writer(audio)
+                .unwrap()
+                .write(pt, wallclock, time, vec![1_u8; 80])?;
+            progress(&mut l, &mut r)?;
+        }
+
+        let received = r
+            .events
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::MediaData(d) if d.mid == audio))
+            .count();
+        assert!(
+            received > 10,
+            "cycle {cycle}: too little media on mid {audio}: {received}"
+        );
+
+        negotiate(&mut l, &mut r, |change| change.stop_media(audio));
+    }
+
+    Ok(())
+}
+
 // -------------------------------------------------------------------------
 // Helpers
 // -------------------------------------------------------------------------
+
+/// Like `negotiate`, also returning the offer and answer SDP.
+fn negotiate_sdp<F, R>(
+    offerer: &mut TestRtc,
+    answerer: &mut TestRtc,
+    do_change: F,
+) -> (R, String, String)
+where
+    F: FnOnce(&mut SdpApi) -> R,
+{
+    let (offer, pending, result) = offerer.span.in_scope(|| {
+        let mut change = offerer.rtc.sdp_api();
+        let result = do_change(&mut change);
+        let (offer, pending) = change.apply().unwrap();
+        (offer, pending, result)
+    });
+    let offer_sdp = offer.to_sdp_string();
+
+    let answer = answerer
+        .span
+        .in_scope(|| answerer.rtc.sdp_api().accept_offer(offer).unwrap());
+    let answer_sdp = answer.to_sdp_string();
+
+    offerer.span.in_scope(|| {
+        offerer
+            .rtc
+            .sdp_api()
+            .accept_answer(pending, answer)
+            .unwrap();
+    });
+
+    (result, offer_sdp, answer_sdp)
+}
+
+/// The mids of the m-lines in `sdp`, in m-line order.
+fn mids_in_sdp(sdp: &str) -> Vec<Mid> {
+    sdp.lines()
+        .filter_map(|l| l.strip_prefix("a=mid:"))
+        .map(|m| m.trim().into())
+        .collect()
+}
+
+/// A peer with Opus and VP8.
+fn build_av(span: Span) -> TestRtc {
+    let mut b = Rtc::builder().clear_codecs();
+    b.codec_config().add_config(
+        Pt::new_with_value(111),
+        None,
+        Codec::Opus,
+        Frequency::FORTY_EIGHT_KHZ,
+        Some(2),
+        FormatParams::default(),
+    );
+    b.codec_config().add_config(
+        Pt::new_with_value(100),
+        None,
+        Codec::Vp8,
+        Frequency::NINETY_KHZ,
+        None,
+        FormatParams::default(),
+    );
+    TestRtc::new_with_rtc(span, b.build(Instant::now()))
+}
 
 /// Moves the trailing (newly added) m-line into the slot occupied by the
 /// m-line for `old_mid`, and updates the BUNDLE group accordingly. When
@@ -416,12 +715,12 @@ fn rewrite_offer_to_recycle_stopped_slot(sdp: &str, old_mid: Mid) -> String {
 
     let session_block = sections.remove(0);
 
-    // Find the stopped section and the trailing new section.
+    // Find the stopped section and the trailing new section. An offer
+    // without the old mid already recycles its slot and is returned as is.
     let old_mid_attr = format!("a=mid:{old_mid}\r\n");
-    let stopped_idx = sections
-        .iter()
-        .position(|s| s.contains(&old_mid_attr))
-        .expect("stopped section present");
+    let Some(stopped_idx) = sections.iter().position(|s| s.contains(&old_mid_attr)) else {
+        return sdp.to_string();
+    };
     let new_section = sections.pop().expect("new section present");
 
     sections[stopped_idx] = new_section;
