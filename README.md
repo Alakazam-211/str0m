@@ -76,6 +76,8 @@ Every option it adds is off by default.
   span (bytes, packets, the span of their remote receive times; read only).
 - `4b2fec1e` `DirectApi::send_nack_feedback`: send a NACK naming chosen sequence numbers, for a
   receiver that runs its own NACK schedule (`Nack::for_seqs` packs them, at most 31 entries).
+- `12a772e1` `Bwe::media_acked_bitrate`: the acknowledged rate over the last 500 ms of first
+  sends outside probe clusters only (no probe packets, padding or resends; read only).
 - `7c82a1d7`, `4f77fe98` Test fixes for upstream API changes.
 - `RtcConfig::set_ice_lite_nomination_window` (`IceAgent::set_ice_lite_nomination_window`): how long
   a controlled ice-lite agent counts a USE-CANDIDATE as recent; 6 s, upstream's value, unless set.
