@@ -14,7 +14,7 @@ See more details in below section.
 ## Fork patches (Alakazam Labs)
 
 This fork of str0m carries patches by Alakazam Labs on top of upstream `main` (base `481357da`,
-after str0m 0.26.0, with upstream `main` at `c4459022` merged in); str0m's licence and credits
+after str0m 0.26.0, with upstream `main` at `ad51d55d` merged in); str0m's licence and credits
 are unchanged. Each line names the fork commit.
 Every option it adds is off by default.
 
