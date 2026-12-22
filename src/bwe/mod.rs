@@ -752,6 +752,7 @@ impl SendSideBandwidthEstimator {
             delay = ?self.delay_controller.last_estimate().map(|b| b.as_u64()),
             overusing = self.delay_controller.is_overusing(),
             loss_state = ?l.state,
+            last_cause = ?self.probe_control.diag_last_cause(),
             loss_bw = ?l.bandwidth_estimate.map(|b| b.as_u64()),
             rtt_target = ?self.rtt_backoff.target.map(|b| b.as_u64()),
             floor = ?self.estimate_floor.map(|b| b.as_u64()),
