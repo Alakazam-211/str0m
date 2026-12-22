@@ -1321,6 +1321,8 @@ impl Session {
             trace!("Pacer pointed to mid {} which has no media", midrid.mid());
             return None;
         };
+        // Diagnostic: the estimator line's sent-bytes window counts audio apart.
+        let diag_audio = media.kind() == crate::media::MediaKind::Audio;
         let buf = &mut self.poll_packet_buf;
         let twcc_seq = self.twcc;
 
@@ -1394,6 +1396,17 @@ impl Session {
 
         // Update BWE subsystem
         if let Some(bwe) = self.bwe.as_mut() {
+            // Diagnostic: the sent-bytes window by kind for the estimator line.
+            let diag_kind = if cluster_id.is_some() {
+                crate::bwe_::DiagSentKind::Probe
+            } else if is_padding {
+                crate::bwe_::DiagSentKind::Padding
+            } else if diag_audio {
+                crate::bwe_::DiagSentKind::Audio
+            } else {
+                crate::bwe_::DiagSentKind::Video
+            };
+            bwe.diag_note_sent(diag_kind, payload_size, now);
             if twcc_enabled {
                 bwe.on_twcc_packet_sent(now);
             }

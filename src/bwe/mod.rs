@@ -64,6 +64,61 @@ const QUEUE_DELAY_MIN_WINDOW: Duration = Duration::from_secs(30);
 /// find capacity again; the probes' own feedback then builds new loss evidence.
 const LOSS_EVIDENCE_STALE: Duration = Duration::from_secs(2);
 
+/// Diagnostic: what one sent RTP packet was, for the estimator line's sent-bytes window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiagSentKind {
+    Video,
+    Audio,
+    /// Padding outside a probe cluster.
+    Padding,
+    /// Any packet sent in a probe cluster (media, resend or padding).
+    Probe,
+}
+
+/// Diagnostic: the bytes sent over the last second, by kind.
+#[derive(Debug, Default)]
+struct DiagSent {
+    sent: VecDeque<(Instant, DiagSentKind, u32)>,
+    newest: Option<Instant>,
+}
+
+impl DiagSent {
+    const WINDOW: Duration = Duration::from_secs(1);
+
+    fn note(&mut self, kind: DiagSentKind, bytes: usize, now: Instant) {
+        self.sent.push_back((now, kind, bytes as u32));
+        self.newest = Some(now);
+        while let Some((t, _, _)) = self.sent.front() {
+            if now.saturating_duration_since(*t) > Self::WINDOW {
+                self.sent.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// (video, audio, padding, probe) bytes in the second before the newest send.
+    fn bytes(&self) -> (u64, u64, u64, u64) {
+        let mut b = (0, 0, 0, 0);
+        let Some(newest) = self.newest else {
+            return b;
+        };
+        for (t, k, n) in &self.sent {
+            if newest.saturating_duration_since(*t) > Self::WINDOW {
+                continue;
+            }
+            let n = u64::from(*n);
+            match k {
+                DiagSentKind::Video => b.0 += n,
+                DiagSentKind::Audio => b.1 += n,
+                DiagSentKind::Padding => b.2 += n,
+                DiagSentKind::Probe => b.3 += n,
+            }
+        }
+        b
+    }
+}
+
 pub struct Bwe {
     bwe: SendSideBandwidthEstimator,
     desired_bitrate: Bitrate,
@@ -153,6 +208,11 @@ impl Bwe {
     /// before `now` (observation only).
     pub fn sent_recent_bitrate(&self, now: Instant) -> Option<Bitrate> {
         self.bwe.sent_recent.bitrate(now)
+    }
+
+    /// Diagnostic: one sent RTP packet's kind and payload size, for the estimator line.
+    pub(crate) fn diag_note_sent(&mut self, kind: DiagSentKind, bytes: usize, now: Instant) {
+        self.bwe.diag_sent.note(kind, bytes, now);
     }
 
     pub fn on_media_sent(&mut self, payload_size: DataSize, is_padding: bool, now: Instant) {
@@ -258,6 +318,8 @@ struct SendSideBandwidthEstimator {
     report_delay_mins: VecDeque<(Instant, i128)>,
     probe_control: ProbeControl,
     probe_estimator: ProbeEstimator,
+    /// Diagnostic: the sent-bytes window by kind (the estimator line only).
+    diag_sent: DiagSent,
     // First nonempty transport feedback; starts loss estimation and enables ALR probing.
     started_at: Option<Instant>,
     alr_detector: AlrDetector,
@@ -362,6 +424,7 @@ impl SendSideBandwidthEstimator {
             report_delay_mins: VecDeque::new(),
             probe_control: ProbeControl::new(),
             probe_estimator: ProbeEstimator::new(),
+            diag_sent: DiagSent::default(),
             started_at: None,
             alr_detector,
             link_capacity_estimator: LinkCapacityEstimator::new(),
@@ -740,6 +803,7 @@ impl SendSideBandwidthEstimator {
     fn diag_log(&self, site: &'static str, acked: Option<Bitrate>, probe: Option<Bitrate>, loss: f64) {
         let l = self.loss_controller.loss_based_result();
         let (upper, capacity, alr, avg_loss) = self.loss_controller.diag_bounds();
+        let (sent_video, sent_audio, sent_padding, sent_probe) = self.diag_sent.bytes();
         debug!(
             target: "str0m::bwe::diag",
             site,
@@ -758,6 +822,10 @@ impl SendSideBandwidthEstimator {
             floor = ?self.estimate_floor.map(|b| b.as_u64()),
             estimate = ?self.last_estimate().map(|b| b.as_u64()),
             loss,
+            sent_video_1s = sent_video,
+            sent_audio_1s = sent_audio,
+            sent_padding_1s = sent_padding,
+            sent_probe_1s = sent_probe,
             "bwe_diag"
         );
     }
