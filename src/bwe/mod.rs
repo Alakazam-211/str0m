@@ -739,9 +739,14 @@ impl SendSideBandwidthEstimator {
     /// Diagnostic: the estimator's inputs and parts after an update.
     fn diag_log(&self, site: &'static str, acked: Option<Bitrate>, probe: Option<Bitrate>, loss: f64) {
         let l = self.loss_controller.loss_based_result();
+        let (upper, capacity, alr, avg_loss) = self.loss_controller.diag_bounds();
         debug!(
             target: "str0m::bwe::diag",
             site,
+            upper_bound = upper,
+            link_capacity = ?capacity,
+            alr,
+            avg_loss,
             acked = ?acked.map(|b| b.as_u64()),
             probe = ?probe.map(|b| b.as_u64()),
             delay = ?self.delay_controller.last_estimate().map(|b| b.as_u64()),

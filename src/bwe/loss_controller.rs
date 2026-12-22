@@ -726,6 +726,16 @@ impl LossController {
         self.state != LossControllerState::DelayBased
     }
 
+    /// Diagnostic: (candidate upper bound, link-capacity estimate, in ALR, average reported loss).
+    pub(crate) fn diag_bounds(&self) -> (u64, Option<u64>, bool, f64) {
+        (
+            self.get_candidate_bandwidth_upper_bound().as_u64(),
+            self.link_capacity_estimate.map(|b| b.as_u64()),
+            self.is_in_alr(),
+            self.average_reported_loss_ratio(),
+        )
+    }
+
     fn get_candidate_bandwidth_upper_bound(&self) -> Bitrate {
         let mut upper_bound = self.max_bitrate;
 
