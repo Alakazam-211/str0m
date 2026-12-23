@@ -92,6 +92,15 @@ pub struct LossController {
 
     /// Previous ALR state to detect transitions
     was_in_alr: bool,
+
+    /// Test-only: the ALR link_capacity bound only when loss-limited or with reported loss.
+    alr_bound_loss_only: bool,
+}
+
+/// Test-only switch for `alr_bound_loss_only`: SEW_ALR_BOUND_LOSS_ONLY=1 (read once).
+fn diag_alr_bound_loss_only() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("SEW_ALR_BOUND_LOSS_ONLY").is_ok_and(|v| v == "1"))
 }
 
 /// State of the Loss Controller
@@ -149,6 +158,7 @@ impl LossController {
             alr_start_time: None,
             link_capacity_estimate: None,
             was_in_alr: false,
+            alr_bound_loss_only: diag_alr_bound_loss_only(),
 
             config,
         };
@@ -741,7 +751,12 @@ impl LossController {
 
         // When in ALR and we have a link capacity estimate from probes,
         // use it as the upper bound. This prevents estimating beyond proven capacity.
-        if self.is_in_alr() {
+        // With the test-only switch: only while loss-limited or with reported loss; lossless and delay-based, the
+        // loss side follows the delay estimate as it does outside ALR.
+        let capacity_applies = !self.alr_bound_loss_only
+            || self.is_bandwidth_limited_due_to_loss()
+            || self.average_reported_loss_ratio() > 0.0;
+        if self.is_in_alr() && capacity_applies {
             if let Some(capacity) = self.link_capacity_estimate {
                 if capacity.is_valid() {
                     upper_bound = upper_bound.min(capacity);
@@ -1698,6 +1713,55 @@ mod test {
             );
             assert_eq!(state, LossControllerState::Increasing);
         }
+    }
+
+    /// In ALR with link_capacity 500 kbit/s = the estimate, 20 observations with the delay
+    /// estimate at 500 kbit/s, then one with it at 540 kbit/s: the state and the estimate after it.
+    fn alr_capacity_case(loss_only: bool, loss: f64) -> (LossControllerState, Bitrate) {
+        let start = Instant::now();
+        let mut lbc = LossController::new();
+        lbc.alr_bound_loss_only = loss_only;
+        lbc.set_min_bitrate(Bitrate::kbps(10));
+        lbc.set_bandwidth_estimate(Bitrate::kbps(500));
+        lbc.set_acknowledged_bitrate(Bitrate::kbps(450));
+        lbc.set_alr_start_time(Some(start));
+        lbc.set_link_capacity_estimate(Some(Bitrate::kbps(500)));
+        let mut pkt_builder = PacketBuilder::new(start).with_loss(loss).num_packets(26);
+        for _ in 0..20 {
+            let result = pkt_builder.build_packets();
+            lbc.update_bandwidth_estimate(&result, Bitrate::kbps(500));
+            pkt_builder = pkt_builder.forward_time(Duration::from_millis(250));
+        }
+        let result = pkt_builder.build_packets();
+        lbc.update_bandwidth_estimate(&result, Bitrate::kbps(540));
+        let r = lbc.loss_based_result();
+        (r.state, r.bandwidth_estimate.unwrap_or(Bitrate::ZERO))
+    }
+
+    #[test]
+    fn alr_capacity_bound_lossless_follows_delay_estimate() {
+        // Zero loss, delay-based, in ALR with the capacity at the estimate: one step up of the
+        // delay estimate leaves the state DelayBased and the estimate follows it.
+        let (state, estimate) = alr_capacity_case(true, 0.0);
+        assert_eq!(state, LossControllerState::DelayBased, "estimate {estimate}");
+        assert!(
+            estimate > Bitrate::kbps(500) && estimate <= Bitrate::kbps(540),
+            "estimate {estimate} did not follow the delay estimate to 540 kbit/s"
+        );
+        // Without the change the same step enters Decreasing at the capacity bound.
+        let (state, estimate) = alr_capacity_case(false, 0.0);
+        assert_eq!(state, LossControllerState::Decreasing, "estimate {estimate}");
+        assert!(estimate <= Bitrate::kbps(500), "estimate {estimate}");
+    }
+
+    #[test]
+    fn alr_capacity_bound_applies_with_loss() {
+        // 3 % loss: the capacity bound still applies after the delay estimate's step.
+        let (state, estimate) = alr_capacity_case(true, 0.03);
+        assert!(
+            estimate <= Bitrate::kbps(500),
+            "estimate {estimate} passed the 500 kbit/s capacity with loss (state {state:?})"
+        );
     }
 
     struct PacketBuilder {
