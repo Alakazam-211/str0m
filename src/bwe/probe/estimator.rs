@@ -309,6 +309,12 @@ impl ProbeEstimatorState {
     fn diag_cluster(&self, result: &ProbeResult) {
         let now = Instant::now();
         let age = |t: Option<Instant>| t.map(|t| now.saturating_duration_since(t).as_micros() as u64);
+        // The receive times are the remote's arrival times on our clock's axis (they can sit
+        // after `now`, so their ages read 0): their span is what the probe read divides by.
+        let span = |a: Option<Instant>, b: Option<Instant>| match (a, b) {
+            (Some(a), Some(b)) => Some(b.saturating_duration_since(a).as_micros() as u64),
+            _ => None,
+        };
         debug!(
             target: "str0m::bwe::diag",
             cluster = ?self.config.cluster(),
@@ -319,6 +325,8 @@ impl ProbeEstimatorState {
             last_send_age_us = ?age(self.last_send_time),
             first_recv_age_us = ?age(self.first_recv_time),
             last_recv_age_us = ?age(self.last_recv_time),
+            send_span_us = ?span(self.first_send_time, self.last_send_time),
+            recv_span_us = ?span(self.first_recv_time, self.last_recv_time),
             %result,
             "probe_diag"
         );
