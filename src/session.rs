@@ -120,6 +120,12 @@ pub(crate) struct Session {
     /// The rate the application asked to pad up to for a probe it runs
     /// ([`crate::bwe::Bwe::set_probe_padding`]); `None` outside one.
     probe_padding: Option<Bitrate>,
+    /// Diagnostic: sent packets are logged one by one until this time (a probe cluster's
+    /// packets and the 50 ms after its last one).
+    diag_pkt_until: Option<Instant>,
+    /// Diagnostic: per received SSRC, the frame being received (RTP timestamp, first and last
+    /// arrival, packets), logged when the next frame starts.
+    diag_rx_frames: std::collections::HashMap<Ssrc, (u32, Instant, Instant, u32)>,
 
     // temporary buffer when getting the next (unencrypted) RTP packet from Media line.
     poll_packet_buf: Vec<u8>,
@@ -242,6 +248,8 @@ impl Session {
             pacer,
             pacer_control: PacerControl::new(),
             probe_padding: None,
+            diag_pkt_until: None,
+            diag_rx_frames: std::collections::HashMap::new(),
             poll_packet_buf: vec![0; 2000],
             recycled: Vec::new(),
             pending_packet: None,
@@ -733,6 +741,27 @@ impl Session {
                 header.ssrc, seq_no
             );
             return;
+        }
+
+        // Diagnostic: how a frame's packets arrive (first to last), per media SSRC.
+        if !is_repair {
+            let ts = header.timestamp;
+            let e = self.diag_rx_frames.entry(header.ssrc).or_insert((ts, now, now, 0));
+            if e.0 != ts {
+                if e.3 >= 2 {
+                    debug!(
+                        target: "str0m::bwe::diag",
+                        ssrc = %header.ssrc,
+                        rtp_ts = e.0,
+                        packets = e.3,
+                        span_us = e.2.saturating_duration_since(e.1).as_micros() as u64,
+                        "frame_rx_diag"
+                    );
+                }
+                *e = (ts, now, now, 0);
+            }
+            e.2 = now;
+            e.3 += 1;
         }
 
         // The decrypted plaintext borrows from the SRTP scratch buffer. We
@@ -1348,6 +1377,34 @@ impl Session {
         } = receipt;
 
         trace!(payload_size, is_padding, "Poll RTP: {:?}", header);
+
+        // Diagnostic: each packet of a probe cluster, and every packet in the 50 ms after
+        // the cluster's last one, with its kind and whether it carries the cluster id.
+        if cluster_id.is_some() {
+            self.diag_pkt_until = Some(now + Duration::from_millis(50));
+        }
+        if self.diag_pkt_until.is_some_and(|u| now <= u) {
+            let kind = if is_padding {
+                "padding"
+            } else if header.ssrc != stream_ssrc {
+                "rtx"
+            } else {
+                "media"
+            };
+            debug!(
+                target: "str0m::bwe::diag",
+                kind,
+                ssrc = %header.ssrc,
+                media_ssrc = %stream_ssrc,
+                mid = %midrid.mid(),
+                payload_size,
+                cluster = ?cluster_id,
+                resend = verbatim_resend,
+                "probe_pkt_diag"
+            );
+        } else {
+            self.diag_pkt_until = None;
+        }
 
         #[cfg(feature = "_internal_dont_use_log_stats")]
         {
